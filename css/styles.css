@@ -2142,6 +2142,12 @@ body[data-page="periods"] .tab.active { background: linear-gradient(135deg,#f452
 .mx-cell.ro { cursor: default; }
 .mx-cell.ro .mx-dot { opacity: .38; box-shadow: none; }
 .mx-cell.ro:active .mx-dot { transform: none; }
+/* "na": permanently off because the feature does not exist for that person (the car
+   relay, whose bots are both NAMED for Riti). Distinct from .ro, which is "you may not
+   change this". Dashed, not merely faint: a state must never ride on opacity alone. */
+.mx-cell.na { cursor: default; }
+.mx-cell.na .mx-dot { opacity: .34; border-style: dashed; border-color: rgba(192,66,90,.5); background: transparent; box-shadow: none; }
+.mx-cell.na:active .mx-dot { transform: none; }
 /* cycle reminder cell self-muted until that person's Periods tab is on (still tappable
    so a tap can say why). Uses the same dot, just greyed - theme-independent. */
 .mx-cell.gated { cursor: default; }

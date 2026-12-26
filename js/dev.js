@@ -675,7 +675,6 @@
      settings/app is already write-gated to Parv by the published rules, so this
      needs no new rule; workerHealth/telegram is the worker's own receipt. */
   var tgCfg = null, tgBeat = null;
-  function tgMsg(t) { var e = $('devTgMsg'); if (e) e.textContent = t || ''; status(t || ''); }
   function readTg() {
     if (!db) return;
     var host = $('devTg'); if (host) host.textContent = 'reading\u2026';
@@ -689,16 +688,18 @@
     }).catch(function (e) {
       tgCfg = null; tgBeat = null;
       if (host) host.textContent = (e && e.code === 'permission-denied') ? 'only Parv can read this' : 'could not read it, try Refresh';
-      var b = $('devTgToggle'); if (b) { b.disabled = true; b.textContent = 'Turn on'; }
     });
   }
   function renderTg() {
     var host = $('devTg'); if (!host) return;
-    var on = !!(tgCfg && tgCfg.tgEnabled === true);
+    /* The switch lives in Settings now, as n_car_parv. Read it the same way the worker
+       does: presence first, old tgEnabled only as a fallback, so this card and the car
+       can never disagree about whether the relay is on. */
+    var on = !!(tgCfg && (tgCfg.n_car_parv !== undefined ? tgCfg.n_car_parv === true : tgCfg.tgEnabled === true));
     var at = tgCfg && +tgCfg.tgDrivingAt || 0;
     var inCar = on && tgCfg.tgDriving === true && at > 0 && (Date.now() - at) <= 6 * 3600000;
     var rows = '<div class="dev-home-r ' + (on ? 'ok' : '') + '"><b>' + (on ? 'on' : 'off') + '</b><span>' +
-      (on ? 'the bot rides along in the car' : 'pushes only') + '</span></div>';
+      (on ? 'the bot rides along in the car' : 'pushes only, switch it in Settings') + '</span></div>';
     if (on) {
       /* A dead CarPlay automation cannot be detected directly: it simply stops calling.
          Its silence is the only signal, so a signal that has not moved in two weeks is
@@ -720,22 +721,6 @@
         (tgBeat.note ? ' \u00b7 ' + esc(tgBeat.note) : '') + '</span></div>';
     }
     host.innerHTML = rows;
-    var b = $('devTgToggle');
-    if (b) { b.disabled = false; b.textContent = on ? 'Turn off' : 'Turn on'; }
-  }
-  function toggleTg() {
-    if (!db || !tgCfg) return;
-    var want = !(tgCfg.tgEnabled === true);
-    var b = $('devTgToggle'); if (b) b.disabled = true;   // no second write while this one is in flight
-    tgMsg(want ? 'turning on\u2026' : 'turning off\u2026');
-    db.collection('settings').doc('app').set({ tgEnabled: want }, { merge: true })
-      .then(function () {
-        tgCfg.tgEnabled = want; renderTg();
-        tgMsg(want ? 'on: the bot rides along while the car is connected' : 'off: pushes only');
-      }, function () {
-        tgMsg("couldn't save that, try again");
-        var bb = $('devTgToggle'); if (bb) bb.disabled = false;
-      });
   }
 
   function wireFaults() {
@@ -767,7 +752,6 @@
     var rb = $('devRefresh'); if (rb) rb.addEventListener('click', function () { crawl(); readHome(); readHealth(); readFaults(); readTg(); if (window.parvritiRefreshDevAlert) window.parvritiRefreshDevAlert(); });
     var pb = $('devProbe'); if (pb) pb.addEventListener('click', runProbe);
     var ab = $('devAccept'); if (ab) ab.addEventListener('click', acceptTokenState);
-    var tb = $('devTgToggle'); if (tb) tb.addEventListener('click', toggleTg);
     loadVersionRow(function () { if (DATA) renderChecks(); });
     crawl();
     readHome();

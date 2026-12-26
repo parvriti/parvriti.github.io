@@ -445,6 +445,43 @@ console.log('\n11. /dev/health knows who the bots currently ARE (the name IS the
   check('the three new secrets are all reported', 'telegramBotHome' in j.secrets && 'telegramBotHeart' in j.secrets && 'telegramChatParv' in j.secrets);
 }
 
+console.log('\n12. the car switch moved to Settings as n_car_parv, with no window where it is off');
+{
+  const inCar = { tgDriving: B(true), tgDrivingAt: I(Date.UTC(2026, 8, 21, 5, 30)) };
+  const arrive = async (fields) => {
+    reset(); store['settings/app'] = Object.assign({}, inCar, fields); tokenDocs = [tokDoc('parv')];
+    NOW = Date.UTC(2026, 8, 21, 6, 0);
+    await home('riti', { home: 'riti-noida' });
+    return { push: pushes.length, car: tg.length };
+  };
+
+  let r = await arrive({});
+  check('neither field set: no relay, and the push still goes', r.car === 0 && r.push === 1, JSON.stringify(r));
+
+  // THE migration case: deployed worker, cell never tapped, live value is the old one
+  r = await arrive({ tgEnabled: B(true) });
+  check('old tgEnabled:true alone still relays (no gap at deploy)', r.car === 1 && r.push === 1, JSON.stringify(r));
+
+  r = await arrive({ tgEnabled: B(false) });
+  check('old tgEnabled:false alone does not relay', r.car === 0 && r.push === 1, JSON.stringify(r));
+
+  r = await arrive({ n_car_parv: B(true) });
+  check('the new key alone relays', r.car === 1 && r.push === 1, JSON.stringify(r));
+
+  // presence beats truthiness: turning the new cell OFF must win over a stale old value
+  r = await arrive({ n_car_parv: B(false), tgEnabled: B(true) });
+  check('new OFF beats a stale old ON', r.car === 0 && r.push === 1, JSON.stringify(r));
+
+  r = await arrive({ n_car_parv: B(true), tgEnabled: B(false) });
+  check('new ON beats a stale old OFF', r.car === 1 && r.push === 1, JSON.stringify(r));
+
+  // and the heartbeat path reads the same way (two separate parsers in the worker)
+  reset(); store['settings/app'] = Object.assign({ n_car_parv: B(false), tgEnabled: B(true) }, inCar);
+  tokenDocs = [tokDoc('parv')]; NOW = Date.UTC(2026, 8, 21, 6, 0);
+  await heart('riti');
+  check('the heartbeat path honours the new key too', tg.length === 0 && pushes.length === 1, 'tg=' + tg.length + ' push=' + pushes.length);
+}
+
 Date.now = realNow;
 console.log('\n───────────────\nPASS ' + pass + '  FAIL ' + fail);
 process.exit(fail ? 1 : 0);

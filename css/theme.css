@@ -224,6 +224,9 @@ body[data-dev-alert] .set-devlink::after { top: 15px; right: 15px; }
 :root[data-theme="light"] .mx-cell[aria-checked="true"]:not(.locked):not(.ro):not(.gated) .mx-dot {
   background: radial-gradient(circle at 34% 30%, #ef8aa4, #c0425a) !important;
   box-shadow: 0 3px 10px rgba(228,106,134,.34); }
+/* the "na" cell (permanently off, feature not available for that person): the dashed
+   ring needs a little more weight on a white ground to read as clearly as it does on dark */
+:root[data-theme="light"] .mx-cell.na .mx-dot { opacity: .55; border-color: rgba(192,66,90,.6); }
 :root[data-theme="light"] .set-seg, :root[data-theme="light"] .set-step { background: #f8ebee; border-color: #f0d8de; }
 :root[data-theme="light"] .set-seg button { color: #a83f56; }
 :root[data-theme="light"] .set-step button { background: #f6dbe1; color: #b0405a; }

@@ -6,6 +6,7 @@ GRN=$'\033[32m'; RED=$'\033[31m'; DIM=$'\033[2m'; OFF=$'\033[0m'
 total=0; failed=0; skipped=0
 for t in worker.test.mjs common-boot.test.mjs letters-dot.test.mjs settings-dot.test.mjs \
          dev-checks.test.mjs client.test.mjs faults.test.mjs release.test.mjs \
+         settings-car.test.mjs \
          doodle-paint.test.cjs chrome-layout.test.cjs dot-visual.test.cjs; do
   [ -f "$t" ] || continue
   out=$(node "$t" 2>&1); status=$?

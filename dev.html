@@ -108,13 +108,12 @@
       <div class="set-note">Anything that broke on either phone: an error nobody caught.</div>
     </section>
 
-    <!-- ══ Car relay: Telegram carries the sentence to CarPlay. Parv's phone only ══ -->
+    <!-- ══ Car relay DIAGNOSTICS. The switch is in Settings (n_car_parv); this card
+         only answers "is it working", which Riti must not see. ══ -->
     <section class="set-card">
-      <div class="set-card-h"><span class="set-ic">🚗</span> Car notifications</div>
+      <div class="set-card-h"><span class="set-ic">🚗</span> Car relay</div>
       <div id="devTg" class="dev-home">reading…</div>
-      <div class="dev-fault-msg" id="devTgMsg" role="status" aria-live="polite"></div>
-      <div class="set-actions"><button type="button" class="set-btn sm" id="devTgToggle">…</button></div>
-      <div class="set-note">The push always goes out. CarPlay will not show it, so while the car is connected a Telegram bot whose NAME is the sentence rides along, and that one the car does show. Needs the two CarPlay Shortcuts, else it stays quiet.</div>
+      <div class="set-note">Settings holds the switch. This card is only whether it is working: whether the car is reporting in, and what the last relay did. The bots&rsquo; own health is in the checks above.</div>
     </section>
 
     <div class="set-actions"><button type="button" class="set-btn" id="devRefresh">↻ Refresh</button></div>

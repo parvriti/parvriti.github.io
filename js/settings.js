@@ -21,6 +21,9 @@
     n_openwhen_riti: true, n_openwhen_parv: true, n_read_riti: true, n_read_parv: true, n_board_riti: true, n_board_parv: true,
     n_doodle_riti: true, n_doodle_parv: true, n_heart_riti: true, n_heart_parv: true,
     n_home_riti: true, n_home_parv: true, n_away_riti: true, n_away_parv: true,
+    // car relay: Parv's only, off by default. Riti's exists so the cell has a key, but it
+    // is permanently off (.na) because both bots are NAMED for her: see settings.html.
+    n_car_parv: false, n_car_riti: false,
     muteAll: false,
     // visibility matrix (v_<page>_<user>) - defaults mirror today's reality
     v_openwhen_riti: true, v_openwhen_parv: true,
@@ -48,6 +51,7 @@
   function editableByMe(key) {
     if (isAdmin) return true;
     if (key === 'v_settings_riti') return false;
+    if (key === 'n_car_riti') return false;      // the car relay is Parv's only: see the .na cell
     return /_riti$/.test(key);
   }
 
@@ -69,7 +73,13 @@
       bind();
     };
     DOC.get().then(function (s) {
-      cfg = merge(DEFAULTS, s.exists ? s.data() : {}); start();
+      cfg = merge(DEFAULTS, s.exists ? s.data() : {});
+      /* Car relay: the switch used to be a lone tgEnabled, written by the dev panel.
+         Until this cell is tapped once, show what the WORKER will actually do, which
+         reads the same presence-first rule. Otherwise the cell would say off while the
+         car still relays. One tap writes n_car_parv and this stops mattering. */
+      if (s.exists && s.data().n_car_parv === undefined) cfg.n_car_parv = s.data().tgEnabled === true;
+      start();
     }).catch(function () {
       if (u.person !== 'parv') { location.replace('index.html'); return; }   // safe default on read failure
       cfg = merge(DEFAULTS, {}); start();
@@ -137,6 +147,9 @@
     for (var i = 0; i < cells.length; i++) {
       var c = cells[i];
       if (c.classList.contains('locked')) { c.setAttribute('aria-checked', 'true'); continue; }
+      // "na" is the opposite of "locked": permanently OFF, for a feature that does not
+      // exist for that person rather than a switch they are not allowed to flip
+      if (c.classList.contains('na')) { c.setAttribute('aria-checked', 'false'); continue; }
       var k = c.getAttribute('data-key');
       c.setAttribute('aria-checked', cfg[k] === true ? 'true' : 'false');
       c.classList.toggle('ro', !editableByMe(k));   // Parv's columns show greyed + read-only for Riti
@@ -215,9 +228,13 @@
 
     document.querySelectorAll('.mx-cell[data-key]').forEach(function (cell) {
       cell.addEventListener('click', function () {
-        if (cell.classList.contains('locked')) { toast('you can’t hide your own Settings'); return; }
-        if (cell.classList.contains('ro')) { toast('only Parv can change this'); return; }
-        if (cell.classList.contains('gated')) { toast('turn on the Periods tab first'); return; }
+        /* Why a cell cannot be tapped lives in the markup as data-why, so a new kind of
+           cell needs no new branch here. These three are the defaults when it says nothing. */
+        var why = cell.getAttribute('data-why');
+        if (cell.classList.contains('na')) { toast(why || 'not available'); return; }
+        if (cell.classList.contains('locked')) { toast(why || 'you can’t hide your own Settings'); return; }
+        if (cell.classList.contains('ro')) { toast(why || 'only Parv can change this'); return; }
+        if (cell.classList.contains('gated')) { toast(why || 'turn on the Periods tab first'); return; }
         var k = cell.getAttribute('data-key');
         var on = cell.getAttribute('aria-checked') !== 'true';
         cell.setAttribute('aria-checked', on ? 'true' : 'false');

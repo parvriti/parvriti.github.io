@@ -266,7 +266,12 @@ async function getHomeCfg(accessToken) {
     d.muteAll = fval(f.muteAll) === true;
     if ('n_home_riti' in f) d.nHome.riti = fval(f.n_home_riti) !== false;
     if ('n_home_parv' in f) d.nHome.parv = fval(f.n_home_parv) !== false;
-    d.tgEnabled = fval(f.tgEnabled) === true;   // car relay: OFF unless the dev panel explicitly turned it on
+    /* Car relay. The switch moved into Settings as n_car_parv, matching the n_<thing>_<person>
+       shape of every other notification cell. Fall back to the old tgEnabled ONLY while the new
+       field does not exist yet, so the live value keeps working the moment this deploys and
+       before the cell has ever been tapped. Presence, not truthiness: once the cell is written,
+       turning it OFF must win over a stale tgEnabled:true. */
+    d.tgEnabled = (f.n_car_parv !== undefined) ? fval(f.n_car_parv) === true : fval(f.tgEnabled) === true;
     d.tgDriving = fval(f.tgDriving) === true;
     d.tgDrivingAt = f.tgDrivingAt ? Number(f.tgDrivingAt.integerValue) : 0;
   } catch (e) {}
@@ -282,7 +287,12 @@ async function getNotif(accessToken) {
     if (!r.ok) return d;
     const f = (await r.json()).fields || {};
     d.muteAll = fval(f.muteAll) === true;
-    d.tgEnabled = fval(f.tgEnabled) === true;   // car relay: OFF unless the dev panel explicitly turned it on
+    /* Car relay. The switch moved into Settings as n_car_parv, matching the n_<thing>_<person>
+       shape of every other notification cell. Fall back to the old tgEnabled ONLY while the new
+       field does not exist yet, so the live value keeps working the moment this deploys and
+       before the cell has ever been tapped. Presence, not truthiness: once the cell is written,
+       turning it OFF must win over a stale tgEnabled:true. */
+    d.tgEnabled = (f.n_car_parv !== undefined) ? fval(f.n_car_parv) === true : fval(f.tgEnabled) === true;
     d.tgDriving = fval(f.tgDriving) === true;
     d.tgDrivingAt = f.tgDrivingAt ? Number(f.tgDrivingAt.integerValue) : 0;
     for (const k in f) if (k.indexOf('n_') === 0) d.n[k] = fval(f[k]);
