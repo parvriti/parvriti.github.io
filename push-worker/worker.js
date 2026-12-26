@@ -54,6 +54,9 @@ export default {
     // admin-only health report for the Developer panel: the two facts the app
     // itself can never see, because their collections are worker-only.
     if (path === '/dev/health') return handleDevHealth(request, env);
+    // read-only status for a future Home Screen widget. Its own secret, because a
+    // widget's token sits in a widget's source on a phone: see handleWidgetStatus.
+    if (path === '/widget/status') return handleWidgetStatus(request, env);
     // everything else is the site's own "send a push to the other person" call.
     return handlePush(request, env);
   },
@@ -405,6 +408,59 @@ async function handleHomeArrival(request, env) {
   if (sent > 0 && cfg.onePerDay) await setArrival(sender, { sentDay: istDay(now) }, accessToken);
   console.log('home: ' + sender + '(' + (home || '?') + ') -> ' + recipient + ' sent ' + sent + '/' + devices.length);
   return json({ ok: true, sent });
+}
+
+/* GET /widget/status - the single read a Home Screen widget needs, and the only way
+   to get it without a Firebase sign-in. A widget host (Scriptable, a Claude widget,
+   a Shortcut) cannot mint a Firebase token, and /homeState is read-gated to the two
+   of us, so the Worker reads it with the service account and hands back the one line
+   the widget draws: "Riti is home", "Riti is away" or "You're together".
+
+   Auth is a per-person READ-ONLY secret, deliberately NOT HOME_SECRET_*. Those can
+   write an arrival and fire a notification at the other person; a widget token lives
+   in a widget's source on a phone, so it must never be able to SEND anything. If it
+   leaks, the worst case is someone learns a true/false.
+
+   The reply carries home/away and together only. No place, no home label, no arrival
+   history, so a leaked token cannot map anyone's movements. Unset secret = 401, so
+   this endpoint stays shut until the widget is actually built. */
+async function handleWidgetStatus(request, env) {
+  const secret = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  let who = null;
+  if (secret && env.WIDGET_SECRET_RITI && timingSafeEqual(secret, env.WIDGET_SECRET_RITI)) who = 'riti';
+  else if (secret && env.WIDGET_SECRET_PARV && timingSafeEqual(secret, env.WIDGET_SECRET_PARV)) who = 'parv';
+  if (!who) { console.log('widget: bad or missing key'); return json({ error: 'unauthorized' }, 401); }
+
+  const them = who === 'riti' ? 'parv' : 'riti';
+  let sa;
+  try { sa = JSON.parse(env.SERVICE_ACCOUNT); } catch (e) { return json({ error: 'server' }, 500); }
+  const accessToken = await getAccessToken(sa);
+  if (!accessToken) return json({ error: 'server' }, 500);
+
+  const both = await Promise.all([getHomeState(them, accessToken), getHomeState('together', accessToken)]);
+  const theirs = both[0], tog = both[1];
+  const together = tog.together === true;
+  const name = them === 'riti' ? 'Riti' : 'Parv';
+  const state = together ? 'together' : (theirs.atHome === true ? 'home' : 'away');
+  return json({
+    ok: true,
+    state: state,                                        // 'together' | 'home' | 'away'
+    line: together ? "You're together" : name + ' is ' + state,
+    them: name,
+    since: (together ? tog.since : theirs.since) || null, // ms, or null if never set
+    at: Date.now()
+  });
+}
+/* one read of homeState/<person> or homeState/together. Missing doc or any error
+   reads as "unknown", which handleWidgetStatus shows as away rather than throwing:
+   a widget that says the wrong thing is better than a widget that says nothing. */
+async function getHomeState(doc, accessToken) {
+  try {
+    const r = await fetch(DOCS + '/homeState/' + doc, { headers: { Authorization: 'Bearer ' + accessToken } });
+    if (!r.ok) return {};
+    const f = ((await r.json()) || {}).fields || {};
+    return { atHome: fval(f.atHome), together: fval(f.together), since: f.since ? Number(f.since.integerValue) : null };
+  } catch (e) { return {}; }
 }
 
 /* homeArrivals/<person>: { at (ms), home (coarse label), sentDay (IST date) }.

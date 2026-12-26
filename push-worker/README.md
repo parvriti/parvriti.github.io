@@ -71,6 +71,35 @@ Notes:
 - Nothing here can be triggered by strangers: the Worker checks that the caller
   is one of the three signed-in accounts before it sends anything.
 
+## Widget status (GET /widget/status)
+
+The one read a Home Screen widget needs, and the only way to get it without a
+Firebase sign-in: a widget host (Scriptable, a Claude widget, a Shortcut) cannot
+mint a Firebase token, and `/homeState` is read-gated to the two of us.
+
+```
+GET /widget/status
+Authorization: Bearer <WIDGET_SECRET_PARV | WIDGET_SECRET_RITI>
+
+{ "ok": true, "state": "home", "line": "Riti is home", "them": "Riti",
+  "since": 1758348000000, "at": 1766745600000 }
+```
+
+`state` is `home`, `away` or `together`, and `line` is the sentence to draw, so
+the widget needs no logic of its own. Riti's key gets the same shape about Parv.
+
+**Its own secret, on purpose.** `HOME_SECRET_*` can write an arrival and fire a
+notification at the other person. A widget's token sits in a widget's source on a
+phone, so it must never be able to SEND anything. A leaked widget key reveals one
+true/false and nothing more: no place, no home label, no arrival history.
+
+Neither secret is set yet, so the endpoint answers 401 to everything. It stays shut
+until there is a widget to point at it:
+
+```
+npx wrangler secret put WIDGET_SECRET_PARV
+```
+
 ## The car relay (Telegram to CarPlay)
 
 CarPlay shows a notification's SENDER but never its body. Apple's CarPlay

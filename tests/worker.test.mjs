@@ -13,6 +13,7 @@ const check = (name, ok, extra) => { ok ? pass++ : fail++; console.log((ok ? '  
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const env = { HOME_SECRET_PARV: 'SECRET-PARV', HOME_SECRET_RITI: 'SECRET-RITI', FIREBASE_API_KEY: 'k', AERODATABOX_KEY: 'x',
   TELEGRAM_BOT_HOME: 'TG-HOME', TELEGRAM_BOT_HEART: 'TG-HEART', TELEGRAM_CHAT_PARV: '974797101',
+  WIDGET_SECRET_PARV: 'W-PARV', WIDGET_SECRET_RITI: 'W-RITI',
   SERVICE_ACCOUNT: JSON.stringify({ client_email: 'sa@test', private_key: privateKey }) };
 
 // ── in-memory Firestore + Google endpoints ──
@@ -63,6 +64,7 @@ const home = (person, body) => worker.fetch(new Request('https://w/automation/ho
 const override = (token, body) => worker.fetch(new Request('https://w/home/override', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env).then(async r => ({ status: r.status, j: await r.json() }));
 const cron = async (c, when) => { const p = []; await worker.scheduled({ cron: c, scheduledTime: when }, env, { waitUntil: x => p.push(x) }); await Promise.all(p); };
 const reset = () => { store = { 'settings/app': { muteAll: B(true) } }; failGet = {}; pushes = []; patches = []; gets = []; tokenDocs = []; lastTokenUrl = ''; tg = []; tgFail = 0; };
+const widget = (key, e) => worker.fetch(new Request('https://w/widget/status', { headers: key ? { Authorization: 'Bearer ' + key } : {} }), e || env).then(async r => ({ code: r.status, body: await r.json() }));
 const heart = (person) => worker.fetch(new Request('https://w/automation/heartbeat', { method: 'POST', headers: { Authorization: 'Bearer SECRET-' + person.toUpperCase(), 'Content-Type': 'application/json' }, body: '{}' }), env).then(r => r.json());
 const health = (token) => worker.fetch(new Request('https://w/dev/health', { method: 'POST', headers: { Authorization: 'Bearer ' + token } }), env).then(async r => ({ status: r.status, j: await r.json(), raw: '' }));
 const healthRaw = (token) => worker.fetch(new Request('https://w/dev/health', { method: 'POST', headers: { Authorization: 'Bearer ' + token } }), env).then(async r => await r.text());
@@ -301,6 +303,44 @@ console.log('\n8. the car relay: Telegram carries the sentence to CarPlay, and N
   reset(); store['settings/app'] = { tgEnabled: B(true), n_home_parv: B(false) }; tokenDocs = [tokDoc('parv')];
   NOW = Date.UTC(2026, 8, 27, 6, 0); await arrive();
   check("the recipient's own opt-out still wins over the relay", tg.length === 0 && pushes.length === 0);
+}
+
+console.log('\n9. /widget/status: one read-only line for a Home Screen widget, and it can never send');
+{
+  const HS = (atHome) => ({ atHome: B(atHome), since: I(Date.UTC(2026, 8, 20, 6, 0)) });
+
+  reset(); store['homeState/riti'] = HS(true);
+  const r1 = await widget('W-PARV');
+  check('Parv is told about Riti', r1.code === 200 && r1.body.them === 'Riti', JSON.stringify(r1));
+  check('home reads as a ready-made line', r1.body.state === 'home' && r1.body.line === 'Riti is home', JSON.stringify(r1.body));
+  check('it writes NOTHING, it is a read', patches.length === 0 && pushes.length === 0 && tg.length === 0);
+  check('no place or label ever leaves the worker', !/noida|gurugram|home-|label/i.test(JSON.stringify(r1.body)), JSON.stringify(r1.body));
+
+  reset(); store['homeState/riti'] = HS(false);
+  const r2 = await widget('W-PARV');
+  check('away reads as away', r2.body.state === 'away' && r2.body.line === 'Riti is away');
+
+  reset(); store['homeState/riti'] = HS(true); store['homeState/together'] = { together: B(true), since: I(1) };
+  const r3 = await widget('W-PARV');
+  check('together wins over home', r3.body.state === 'together' && r3.body.line === "You're together", JSON.stringify(r3.body));
+
+  reset(); store['homeState/parv'] = HS(true);
+  const r4 = await widget('W-RITI');
+  check('the same endpoint answers Riti about Parv', r4.body.them === 'Parv' && r4.body.line === 'Parv is home', JSON.stringify(r4.body));
+
+  reset();
+  check('no key is 401', (await widget(null)).code === 401);
+  check('a wrong key is 401', (await widget('nope')).code === 401);
+  check('a HOME secret is NOT a widget key, so a widget can never send', (await widget('SECRET-PARV')).code === 401);
+
+  reset(); store['homeState/riti'] = HS(true);
+  const noSecret = Object.assign({}, env, { WIDGET_SECRET_PARV: '', WIDGET_SECRET_RITI: '' });
+  check('with no widget secret set the endpoint stays shut', (await widget('W-PARV', noSecret)).code === 401);
+  check('and an empty key cannot walk through an unset secret', (await widget('', noSecret)).code === 401);
+
+  reset();   // no homeState doc at all: a first run, before anyone has arrived anywhere
+  const r5 = await widget('W-PARV');
+  check('a missing doc degrades to away, it never throws', r5.code === 200 && r5.body.state === 'away', JSON.stringify(r5));
 }
 
 Date.now = realNow;
