@@ -653,6 +653,61 @@
     db.collection('faults').doc('parv').set({ seenAt: Date.now() }, { merge: true })
       .then(function () { afterFaultWrite('all faults marked seen'); }, faultWriteFailed);
   }
+  /* ── the car relay (Telegram -> CarPlay), admin only ─────────────────
+     CarPlay shows a notification's SENDER but never its text, and a web app can
+     never be a CarPlay app, so our own pushes are unreadable while driving. With
+     this on the worker sends Parv's "got home safe" / "thinking of you" as a
+     Telegram bot NAMED that sentence, which the car does show, and SKIPS the push,
+     so there is never a double. Off restores the push path untouched.
+     settings/app is already write-gated to Parv by the published rules, so this
+     needs no new rule; workerHealth/telegram is the worker's own receipt. */
+  var tgCfg = null, tgBeat = null;
+  function tgMsg(t) { var e = $('devTgMsg'); if (e) e.textContent = t || ''; status(t || ''); }
+  function readTg() {
+    if (!db) return;
+    var host = $('devTg'); if (host) host.textContent = 'reading\u2026';
+    Promise.all([
+      db.collection('settings').doc('app').get(),
+      db.collection('workerHealth').doc('telegram').get()
+    ]).then(function (s) {
+      tgCfg = s[0].exists ? (s[0].data() || {}) : {};
+      tgBeat = s[1].exists ? (s[1].data() || {}) : null;
+      renderTg();
+    }).catch(function (e) {
+      tgCfg = null; tgBeat = null;
+      if (host) host.textContent = (e && e.code === 'permission-denied') ? 'only Parv can read this' : 'could not read it, try Refresh';
+      var b = $('devTgToggle'); if (b) { b.disabled = true; b.textContent = 'Turn on'; }
+    });
+  }
+  function renderTg() {
+    var host = $('devTg'); if (!host) return;
+    var on = !!(tgCfg && tgCfg.tgEnabled === true);
+    var rows = '<div class="dev-home-r ' + (on ? 'ok' : '') + '"><b>' + (on ? 'on' : 'off') + '</b><span>' +
+      (on ? 'Telegram, no push' : 'pushes as before') + '</span></div>';
+    if (tgBeat && tgBeat.at) {
+      var failed = String(tgBeat.note || '').indexOf('FAILED') > -1;
+      rows += '<div class="dev-home-r ' + (failed ? 'warn' : 'ok') + '"><b>last</b><span>' + esc(ago(+tgBeat.at)) +
+        (tgBeat.note ? ' \u00b7 ' + esc(tgBeat.note) : '') + '</span></div>';
+    }
+    host.innerHTML = rows;
+    var b = $('devTgToggle');
+    if (b) { b.disabled = false; b.textContent = on ? 'Turn off' : 'Turn on'; }
+  }
+  function toggleTg() {
+    if (!db || !tgCfg) return;
+    var want = !(tgCfg.tgEnabled === true);
+    var b = $('devTgToggle'); if (b) b.disabled = true;   // no second write while this one is in flight
+    tgMsg(want ? 'turning on\u2026' : 'turning off\u2026');
+    db.collection('settings').doc('app').set({ tgEnabled: want }, { merge: true })
+      .then(function () {
+        tgCfg.tgEnabled = want; renderTg();
+        tgMsg(want ? 'on: the car gets it, no push' : 'off: pushes as before');
+      }, function () {
+        tgMsg("couldn't save that, try again");
+        var bb = $('devTgToggle'); if (bb) bb.disabled = false;
+      });
+  }
+
   function wireFaults() {
     var host = $('devFaults');
     if (host) host.addEventListener('click', function (ev) {
@@ -679,14 +734,16 @@
     wireLoads();
     wireHome();
     wireFaults();
-    var rb = $('devRefresh'); if (rb) rb.addEventListener('click', function () { crawl(); readHome(); readHealth(); readFaults(); if (window.parvritiRefreshDevAlert) window.parvritiRefreshDevAlert(); });
+    var rb = $('devRefresh'); if (rb) rb.addEventListener('click', function () { crawl(); readHome(); readHealth(); readFaults(); readTg(); if (window.parvritiRefreshDevAlert) window.parvritiRefreshDevAlert(); });
     var pb = $('devProbe'); if (pb) pb.addEventListener('click', runProbe);
     var ab = $('devAccept'); if (ab) ab.addEventListener('click', acceptTokenState);
+    var tb = $('devTgToggle'); if (tb) tb.addEventListener('click', toggleTg);
     loadVersionRow(function () { if (DATA) renderChecks(); });
     crawl();
     readHome();
     readHealth();
     readFaults();
+    readTg();
   }
   /* back arrow → native back, so it returns to the Settings entry this was
      opened from instead of PUSHING a new one. A plain href here pushed a fresh

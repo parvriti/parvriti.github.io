@@ -17,6 +17,9 @@
    Secrets / vars to set (dashboard → Settings → Variables, or wrangler):
      SERVICE_ACCOUNT  (secret) = the whole Firebase service-account JSON
      FIREBASE_API_KEY (var)    = the public web API key (used to verify callers)
+     TELEGRAM_BOT_HOME  (secret) = bot token whose NAME is "Riti got home safe"
+     TELEGRAM_BOT_HEART (secret) = bot token whose NAME is "Riti is thinking of you"
+     TELEGRAM_CHAT_PARV (secret) = Parv's Telegram chat id (the relay's only recipient)
    ===================================================================== */
 
 const PROJECT_ID = 'parvriti';
@@ -158,6 +161,11 @@ async function handleHeartbeat(request, env) {
 
   const title = (sender === 'parv' ? 'Parv' : 'Riti') + ' is thinking of you 💗';
   const link = SITE + '/index.html?moment=heart&who=' + sender;
+  // one notification, never two: relayed to the car, or pushed, never both
+  if (await tgRelay('heart', recipient, env, accessToken, gate.tgEnabled)) {
+    console.log('heart: ' + sender + ' -> ' + recipient + ' via telegram');
+    return json({ ok: true, sent: 1, relay: 'telegram' });
+  }
   const devices = await getTokens(recipient, accessToken);
   let sent = 0;
   for (const d of devices) {
@@ -230,7 +238,7 @@ async function getHomeCfg(accessToken) {
   const d = {
     enabled: true, rule: 'apart', onePerDay: true, afterHour: 18,
     homes: { 'riti-noida': true, 'riti-gurugram': true, 'parv-rohtak': true, 'parv-gurugram': true },
-    muteAll: false, nHome: { riti: true, parv: true }
+    muteAll: false, nHome: { riti: true, parv: true }, tgEnabled: false
   };
   try {
     const r = await fetch(DOCS + '/settings/app', { headers: { Authorization: 'Bearer ' + accessToken } });
@@ -245,6 +253,7 @@ async function getHomeCfg(accessToken) {
     d.muteAll = fval(f.muteAll) === true;
     if ('n_home_riti' in f) d.nHome.riti = fval(f.n_home_riti) !== false;
     if ('n_home_parv' in f) d.nHome.parv = fval(f.n_home_parv) !== false;
+    d.tgEnabled = fval(f.tgEnabled) === true;   // car relay: OFF unless the dev panel explicitly turned it on
   } catch (e) {}
   return d;
 }
@@ -252,12 +261,13 @@ async function getHomeCfg(accessToken) {
 /* the site's per-type notification gate (Settings matrix). n_<type>_<recipient>
    booleans + a master muteAll. Absent key = allowed (on by default). */
 async function getNotif(accessToken) {
-  const d = { muteAll: false, n: {} };
+  const d = { muteAll: false, n: {}, tgEnabled: false };
   try {
     const r = await fetch(DOCS + '/settings/app', { headers: { Authorization: 'Bearer ' + accessToken } });
     if (!r.ok) return d;
     const f = (await r.json()).fields || {};
     d.muteAll = fval(f.muteAll) === true;
+    d.tgEnabled = fval(f.tgEnabled) === true;   // car relay: OFF unless the dev panel explicitly turned it on
     for (const k in f) if (k.indexOf('n_') === 0) d.n[k] = fval(f[k]);
   } catch (e) {}
   return d;
@@ -377,6 +387,13 @@ async function handleHomeArrival(request, env) {
   // at most one ping per IST day
   if (cfg.onePerDay && state.sentDay === istDay(now)) { console.log('home: already sent today'); return json({ ok: true, muted: 'already-today' }); }
 
+  // one notification, never two. Placed AFTER every mute rule above, so the relay
+  // inherits muteAll, the recipient toggle, the apart/evening rules and one-per-day.
+  if (await tgRelay('home', recipient, env, accessToken, cfg.tgEnabled)) {
+    if (cfg.onePerDay) await setArrival(sender, { sentDay: istDay(now) }, accessToken);
+    console.log('home: ' + sender + '(' + (home || '?') + ') -> ' + recipient + ' via telegram');
+    return json({ ok: true, sent: 1, relay: 'telegram' });
+  }
   const devices = await getTokens(recipient, accessToken);
   const link = SITE + '/index.html?moment=home&who=' + sender;   // tap -> Home plays the "got home safe" animation
   let sent = 0;
@@ -1007,6 +1024,56 @@ async function deleteDoc(name, accessToken) {
   try {
     await fetch('https://firestore.googleapis.com/v1/' + name, { method: 'DELETE', headers: { Authorization: 'Bearer ' + accessToken } });
   } catch (e) {}
+}
+
+/* ══════════════ the car relay (Telegram -> CarPlay) ══════════════
+   CarPlay shows a notification's SENDER but never its body. Apple's CarPlay
+   Developer Guide (2026-10-13, p28): "notifications must only include
+   information such as the sender and group name in the title and subtitle. The
+   contents of the message must never be shown in CarPlay." A PWA can never be
+   a CarPlay app, so our own FCM pushes are invisible in the car no matter what
+   they say.
+
+   So the sentence travels as the SENDER. A Telegram bot NAMED "Riti got home
+   safe" puts exactly that on the car screen, in the one field Apple permits.
+   Verified on the real head unit 2026-12-26: the bot name rendered in full and
+   the body was stripped, which is also why there is ONE BOT PER SENTENCE - the
+   body can never carry content, so a second message needs a second bot.
+
+   Parv only; Riti's path never reaches here. Off unless settings/app.tgEnabled
+   is true AND the token is set, and a failure falls straight back to FCM, so a
+   missing secret or a Telegram outage degrades to the old behaviour instead of
+   swallowing a notification. */
+function tgStamp() {   // IST clock time, the body the phone shows under the name (CarPlay drops it)
+  const d = new Date(Date.now() + 5.5 * 3600000);
+  const m = d.getUTCMinutes();
+  let h = d.getUTCHours();
+  const ap = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return h + ':' + (m < 10 ? '0' : '') + m + ' ' + ap;
+}
+async function tgSend(token, chatId, text) {
+  if (!token || !chatId) return { ok: false, why: 'not configured' };
+  try {
+    const r = await fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: String(chatId), text: text || '\u00b7' })
+    });
+    if (r.ok) return { ok: true };
+    const d = await r.json().catch(() => ({}));
+    return { ok: false, why: 'HTTP ' + r.status + (d && d.description ? ' ' + d.description : '') };
+  } catch (e) { return { ok: false, why: 'network' }; }
+}
+/* true = delivered to the car, so the caller SKIPS its FCM loop. false = not
+   relayed for any reason, so the caller sends over FCM exactly as it always did.
+   Every outcome is stamped into workerHealth/telegram, which the dev panel reads
+   (CRON_MAX is an explicit id allowlist, so this doc is never read as a cron). */
+async function tgRelay(kind, recipient, env, accessToken, enabled) {
+  if (recipient !== 'parv' || enabled !== true) return false;
+  const token = kind === 'home' ? env.TELEGRAM_BOT_HOME : env.TELEGRAM_BOT_HEART;
+  const r = await tgSend(token, env.TELEGRAM_CHAT_PARV, tgStamp());
+  await healthMark('telegram', accessToken, kind + ': ' + (r.ok ? 'sent' : 'FAILED, fell back to push (' + r.why + ')'));
+  return r.ok;
 }
 
 async function sendPush(accessToken, token, title, text, link) {

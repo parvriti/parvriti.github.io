@@ -12,11 +12,13 @@ const check = (name, ok, extra) => { ok ? pass++ : fail++; console.log((ok ? '  
 // ── fake service account (real RSA key so the worker's JWT signing path runs for real) ──
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const env = { HOME_SECRET_PARV: 'SECRET-PARV', HOME_SECRET_RITI: 'SECRET-RITI', FIREBASE_API_KEY: 'k', AERODATABOX_KEY: 'x',
+  TELEGRAM_BOT_HOME: 'TG-HOME', TELEGRAM_BOT_HEART: 'TG-HEART', TELEGRAM_CHAT_PARV: '974797101',
   SERVICE_ACCOUNT: JSON.stringify({ client_email: 'sa@test', private_key: privateKey }) };
 
 // ── in-memory Firestore + Google endpoints ──
 const DOCS = 'https://firestore.googleapis.com/v1/projects/parvriti/databases/(default)/documents';
 let store = {}, failGet = {}, pushes = [], patches = [], gets = [], oauth = 0, tokenDocs = [], lastTokenUrl = '';
+let tg = [], tgFail = 0;   // the car relay: every Telegram call, and a forced-failure switch
 const I = n => ({ integerValue: String(n) }), S = s => ({ stringValue: s }), B = b => ({ booleanValue: b });
 const val = (path, f) => { const v = store[path] && store[path][f]; if (!v) return undefined; return 'integerValue' in v ? +v.integerValue : 'booleanValue' in v ? v.booleanValue : v.stringValue; };
 const resp = (status, obj) => new Response(JSON.stringify(obj == null ? {} : obj), { status, headers: { 'content-type': 'application/json' } });
@@ -33,6 +35,10 @@ globalThis.fetch = async (url, opts) => {
   if (url === DOCS + ':runQuery') {
     const person = JSON.parse(opts.body).structuredQuery.where.fieldFilter.value.stringValue;
     return resp(200, [{ document: { name: DOCS + '/deviceTokens/' + person, fields: { token: S('tok-' + person), person: S(person) } } }]);
+  }
+  if (url.startsWith('https://api.telegram.org/')) {
+    tg.push({ token: url.split('/bot')[1].split('/')[0], body: JSON.parse(opts.body || '{}') });
+    return tgFail ? resp(tgFail, { ok: false, description: 'forced failure' }) : resp(200, { ok: true });
   }
   if (m === 'DELETE') return resp(200, {});
   if (url.startsWith(DOCS + '/')) {
@@ -56,7 +62,8 @@ const worker = (await import('./worker-under-test.mjs')).default;
 const home = (person, body) => worker.fetch(new Request('https://w/automation/home', { method: 'POST', headers: { Authorization: 'Bearer SECRET-' + person.toUpperCase(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env).then(r => r.json());
 const override = (token, body) => worker.fetch(new Request('https://w/home/override', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env).then(async r => ({ status: r.status, j: await r.json() }));
 const cron = async (c, when) => { const p = []; await worker.scheduled({ cron: c, scheduledTime: when }, env, { waitUntil: x => p.push(x) }); await Promise.all(p); };
-const reset = () => { store = { 'settings/app': { muteAll: B(true) } }; failGet = {}; pushes = []; patches = []; gets = []; tokenDocs = []; lastTokenUrl = ''; };
+const reset = () => { store = { 'settings/app': { muteAll: B(true) } }; failGet = {}; pushes = []; patches = []; gets = []; tokenDocs = []; lastTokenUrl = ''; tg = []; tgFail = 0; };
+const heart = (person) => worker.fetch(new Request('https://w/automation/heartbeat', { method: 'POST', headers: { Authorization: 'Bearer SECRET-' + person.toUpperCase(), 'Content-Type': 'application/json' }, body: '{}' }), env).then(r => r.json());
 const health = (token) => worker.fetch(new Request('https://w/dev/health', { method: 'POST', headers: { Authorization: 'Bearer ' + token } }), env).then(async r => ({ status: r.status, j: await r.json(), raw: '' }));
 const healthRaw = (token) => worker.fetch(new Request('https://w/dev/health', { method: 'POST', headers: { Authorization: 'Bearer ' + token } }), env).then(async r => await r.text());
 const tokDoc = (person, iso) => ({ name: 'projects/p/databases/(default)/documents/deviceTokens/SECRET-FCM-TOKEN-' + person, fields: { person: S(person), updatedAt: { timestampValue: iso } } });   // muteAll: no home-safe pushes, keeps the arrival tests about STATE
@@ -237,6 +244,63 @@ console.log('\n7. hourly token counts, so the dot can see a dead push target wit
   reset(); failGet.deviceTokens = 500; store['workerHealth/tokens'] = { at: I(NOW - 3600000), parv: I(4), riti: I(1) };
   NOW = Date.UTC(2026, 8, 13, 7, 0); await cron('*/15 * * * *', NOW);
   check('UNREADABLE tokens leave the old counts alone (never writes a false zero)', val('workerHealth/tokens','riti') === 1 && val('workerHealth/tokens','parv') === 4, JSON.stringify(store['workerHealth/tokens']));
+}
+
+console.log('\n8. the car relay: Telegram carries the sentence to CarPlay, and NEVER doubles up with a push');
+{
+  const ON  = { tgEnabled: B(true) };
+  const OFF = {};
+  const arrive = () => home('riti', { home: 'riti-noida' });   // riti arrives -> parv is the recipient
+
+  // default OFF: nothing changes for anyone
+  reset(); store['settings/app'] = OFF; tokenDocs = [tokDoc('parv')];
+  NOW = Date.UTC(2026, 8, 20, 6, 0); await arrive();
+  check('relay off by default: push sent, Telegram untouched', pushes.length === 1 && tg.length === 0);
+
+  // ON: the car gets it and the push is SKIPPED (this is the whole point)
+  reset(); store['settings/app'] = ON; tokenDocs = [tokDoc('parv')];
+  NOW = Date.UTC(2026, 8, 21, 6, 0); const r1 = await arrive();
+  check('relay on: exactly one Telegram message', tg.length === 1);
+  check('relay on: NO push, so no double notification', pushes.length === 0, JSON.stringify(pushes));
+  check('relay on: the response says so', r1.relay === 'telegram');
+  check('home uses the HOME bot token', tg[0].token === 'TG-HOME');
+  check('the body is a clock time, never the sentence (CarPlay drops it anyway)', /^\d{1,2}:\d{2} (AM|PM)$/.test(tg[0].body.text), tg[0].body.text);
+  check('it goes to the configured chat', tg[0].body.chat_id === '974797101');
+  check('the outcome is stamped for the dev panel', String(val('workerHealth/telegram','note') || '').indexOf('home: sent') === 0, JSON.stringify(store['workerHealth/telegram']));
+  check('one-per-day is still stamped when relayed', val('homeArrivals/riti','sentDay') === '2026-09-21', JSON.stringify(store['homeArrivals/riti']));
+
+  // the heartbeat uses the OTHER bot
+  reset(); store['settings/app'] = ON; tokenDocs = [tokDoc('parv')];
+  NOW = Date.UTC(2026, 8, 22, 6, 0); await heart('riti');
+  check('heartbeat relays on the HEART bot', tg.length === 1 && tg[0].token === 'TG-HEART');
+  check('heartbeat sends no push when relayed', pushes.length === 0);
+
+  // a Telegram failure must FALL BACK, never swallow the notification
+  reset(); store['settings/app'] = ON; tokenDocs = [tokDoc('parv')]; tgFail = 502;
+  NOW = Date.UTC(2026, 8, 23, 6, 0); await arrive();
+  check('Telegram down: falls back to a push, nothing is lost', tg.length === 1 && pushes.length === 1);
+  check('and the failure is recorded for the panel', String(val('workerHealth/telegram','note') || '').indexOf('FAILED') > -1, String(val('workerHealth/telegram','note')));
+
+  // a missing secret behaves exactly like the relay being off
+  reset(); store['settings/app'] = ON; tokenDocs = [tokDoc('parv')];
+  const noTok = Object.assign({}, env, { TELEGRAM_BOT_HOME: '' });
+  NOW = Date.UTC(2026, 8, 24, 6, 0);
+  await worker.fetch(new Request('https://w/automation/home', { method: 'POST', headers: { Authorization: 'Bearer SECRET-RITI', 'Content-Type': 'application/json' }, body: JSON.stringify({ home: 'riti-noida' }) }), noTok);
+  check('a missing token degrades to a push, never to silence', tg.length === 0 && pushes.length === 1);
+
+  // Riti is never relayed: the bots are named for HER, and they are Parv's phone only
+  reset(); store['settings/app'] = ON; tokenDocs = [tokDoc('riti')];
+  NOW = Date.UTC(2026, 8, 25, 6, 0); await home('parv', { home: 'parv-gurugram' });
+  check('Riti is never relayed, her path is untouched', tg.length === 0 && pushes.length === 1);
+
+  // every existing mute still wins: the relay sits AFTER them
+  reset(); store['settings/app'] = { tgEnabled: B(true), muteAll: B(true) }; tokenDocs = [tokDoc('parv')];
+  NOW = Date.UTC(2026, 8, 26, 6, 0); await arrive();
+  check('muteAll still silences everything, relay included', tg.length === 0 && pushes.length === 0);
+
+  reset(); store['settings/app'] = { tgEnabled: B(true), n_home_parv: B(false) }; tokenDocs = [tokDoc('parv')];
+  NOW = Date.UTC(2026, 8, 27, 6, 0); await arrive();
+  check("the recipient's own opt-out still wins over the relay", tg.length === 0 && pushes.length === 0);
 }
 
 Date.now = realNow;

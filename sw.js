@@ -16,8 +16,10 @@ var CACHE = 'parvriti-v150';
    arrives while Settings keeps saying v150. Fine for wording and style fixes; a big change
    would deserve a real version bump (release.sh bump), whose install is fully atomic.
    r2 (2026-09-18): "Notifications off on purpose" button + its note, one-line action pills.
-   r3 (2026-09-18): shorter Faults card note. */
-var REVISION = 3;
+   r3 (2026-09-18): shorter Faults card note.
+   r4 (2026-12-26): Car notifications card in the dev panel (the Telegram-to-CarPlay relay
+   switch). Panel-only: no page any of us uses day to day changed. */
+var REVISION = 4;
 var CORE = [
   'index.html', 'open-when.html', 'board.html', 'doodles.html', 'periods.html', 'settings.html', 'dev.html',
   'css/styles.css?v=150', 'css/theme.css?v=150',

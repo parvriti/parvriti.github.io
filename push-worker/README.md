@@ -71,6 +71,62 @@ Notes:
 - Nothing here can be triggered by strangers: the Worker checks that the caller
   is one of the three signed-in accounts before it sends anything.
 
+## The car relay (Telegram to CarPlay)
+
+CarPlay shows a notification's SENDER but never its body. Apple's CarPlay
+Developer Guide (2026-10-13, p28): "notifications must only include information
+such as the sender and group name in the title and subtitle. The contents of the
+message must never be shown in CarPlay." A PWA can never be a CarPlay app, so our
+own FCM pushes are unreadable in the car no matter what they say.
+
+So the sentence travels as the SENDER. A Telegram bot NAMED "Riti got home safe"
+puts exactly that on the car screen, in the one field Apple permits. Verified on
+the real head unit on 2026-12-26: the bot name rendered in full, and the body was
+stripped. That is also why there is ONE BOT PER SENTENCE. The body can never
+carry content, so a second sentence needs a second bot.
+
+**Parv only.** Riti's path never reaches the relay.
+
+### Secrets
+
+| name | what |
+|------|------|
+| `TELEGRAM_BOT_HOME` | token of the bot NAMED `Riti got home safe 🏡` |
+| `TELEGRAM_BOT_HEART` | token of the bot NAMED `Riti is thinking of you 💗` |
+| `TELEGRAM_CHAT_PARV` | Parv's Telegram chat id, the relay's only recipient |
+
+All three are encrypted secrets (`wrangler secret put <NAME>`), never `[vars]`:
+`wrangler.toml` is committed to a PUBLIC repo. Locally they live in `.dev.vars`.
+
+A bot cannot open a conversation, so Parv must press **Start** on each bot once
+or Telegram refuses every send.
+
+### The switch, and why there is never a double
+
+The Developer panel has a **Car notifications** card. It writes `tgEnabled` to
+`settings/app`, which the published rules already gate to Parv alone, so this
+feature needed no rules change. The worker reads it in both `getHomeCfg()` and
+`getNotif()`, and routes:
+
+| `tgEnabled` | result |
+|---|---|
+| off (default) | FCM push only. The bots get nothing. |
+| on | Telegram only, and the push is SKIPPED |
+
+Exactly one notification in either state, with no gap when you flip it. The relay
+sits AFTER every mute rule, so `muteAll`, `n_home_parv`, the apart/evening rules
+and one-per-day all still win.
+
+Every outcome is stamped into `workerHealth/telegram` (`at`, `note`), which the
+panel reads. `CRON_MAX` in `common.js` is an explicit id allowlist, so this doc is
+never mistaken for a late cron.
+
+### It fails safe, never silent
+
+A missing token, an unconfigured chat id, a Telegram outage or any non-200 all
+fall straight back to the FCM push, and the fallback is recorded in the note. The
+relay can degrade to the old behaviour; it can never swallow a notification.
+
 ## Got Home Safe (POST /automation/home)
 
 Called by the iPhone "Arrive" automations (Shortcuts), not the website. Auth is
