@@ -130,21 +130,54 @@ All three are encrypted secrets (`wrangler secret put <NAME>`), never `[vars]`:
 A bot cannot open a conversation, so Parv must press **Start** on each bot once
 or Telegram refuses every send.
 
-### The switch, and why there is never a double
+### The switch, and the car gate
+
+The push is the everyday channel and ALWAYS goes out. The bot is the car's channel
+and rides alongside it, only while the car is connected. CarPlay will not show a web
+push at all, so this is additive, not a replacement.
 
 The Developer panel has a **Car notifications** card. It writes `tgEnabled` to
 `settings/app`, which the published rules already gate to Parv alone, so this
 feature needed no rules change. The worker reads it in both `getHomeCfg()` and
-`getNotif()`, and routes:
+`getNotif()`:
 
-| `tgEnabled` | result |
+| `tgEnabled` | car connected | result |
+|---|---|---|
+| off (default) | any | push only |
+| on | no | push only |
+| on | yes | push AND a bot message |
+
+The bot sits AFTER every mute rule, so `muteAll`, `n_home_parv`, the apart/evening
+rules and one-per-day all still win: a muted arrival is muted everywhere.
+
+### Telling the Worker you are in the car
+
+```
+POST /automation/driving
+Authorization: Bearer <HOME_SECRET_PARV>
+{ "driving": true, "source": "carplay" }
+```
+
+Two iPhone Personal Automations on Parv's phone, both set to **Run Immediately**
+with **Notify When Run** off:
+
+| Shortcuts automation | body |
 |---|---|
-| off (default) | FCM push only. The bots get nothing. |
-| on | Telegram only, and the push is SKIPPED |
+| CarPlay > Connects | `{"driving": true, "source": "carplay"}` |
+| CarPlay > Disconnects | `{"driving": false, "source": "carplay"}` |
 
-Exactly one notification in either state, with no gap when you flip it. The relay
-sits AFTER every mute rule, so `muteAll`, `n_home_parv`, the apart/evening rules
-and one-per-day all still win.
+Use "Get Contents of URL", method POST, Request Body JSON, plus the Authorization
+header. It reuses `HOME_SECRET_PARV` because the Shortcut already holds it and this
+endpoint can only flip a boolean about Parv; it can send nobody a notification.
+Riti's key is refused.
+
+If the car connects over Bluetooth without CarPlay, add the same pair on the
+Bluetooth trigger for the car's device.
+
+**It fails toward the push.** `tgDriving` carries a timestamp and expires after six
+hours, so a disconnect automation that never ran costs you a quiet bot, never a
+missed notification. No car signal at all means no bot, which is why the panel says
+"no car signal yet" rather than just "on".
 
 Every outcome is stamped into `workerHealth/telegram` (`at`, `note`), which the
 panel reads. `CRON_MAX` in `common.js` is an explicit id allowlist, so this doc is

@@ -682,8 +682,15 @@
   function renderTg() {
     var host = $('devTg'); if (!host) return;
     var on = !!(tgCfg && tgCfg.tgEnabled === true);
+    var at = tgCfg && +tgCfg.tgDrivingAt || 0;
+    var inCar = on && tgCfg.tgDriving === true && at > 0 && (Date.now() - at) <= 6 * 3600000;
     var rows = '<div class="dev-home-r ' + (on ? 'ok' : '') + '"><b>' + (on ? 'on' : 'off') + '</b><span>' +
-      (on ? 'Telegram, no push' : 'pushes as before') + '</span></div>';
+      (on ? 'the bot rides along in the car' : 'pushes only') + '</span></div>';
+    if (on) {
+      var carTxt = inCar ? 'in the car \u00b7 ' + esc(ago(at))
+        : (at > 0 ? 'not in the car \u00b7 ' + esc(ago(at)) : 'no car signal yet, set up the two Shortcuts');
+      rows += '<div class="dev-home-r ' + (inCar ? 'ok' : (at > 0 ? '' : 'warn')) + '"><b>car</b><span>' + carTxt + '</span></div>';
+    }
     if (tgBeat && tgBeat.at) {
       var failed = String(tgBeat.note || '').indexOf('FAILED') > -1;
       rows += '<div class="dev-home-r ' + (failed ? 'warn' : 'ok') + '"><b>last</b><span>' + esc(ago(+tgBeat.at)) +
@@ -701,7 +708,7 @@
     db.collection('settings').doc('app').set({ tgEnabled: want }, { merge: true })
       .then(function () {
         tgCfg.tgEnabled = want; renderTg();
-        tgMsg(want ? 'on: the car gets it, no push' : 'off: pushes as before');
+        tgMsg(want ? 'on: the bot rides along while the car is connected' : 'off: pushes only');
       }, function () {
         tgMsg("couldn't save that, try again");
         var bb = $('devTgToggle'); if (bb) bb.disabled = false;

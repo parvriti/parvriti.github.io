@@ -57,6 +57,9 @@ export default {
     // read-only status for a future Home Screen widget. Its own secret, because a
     // widget's token sits in a widget's source on a phone: see handleWidgetStatus.
     if (path === '/widget/status') return handleWidgetStatus(request, env);
+    // CarPlay / Bluetooth connect + disconnect Shortcuts report the car here, so the
+    // relay only takes over while Parv is actually in the car.
+    if (path === '/automation/driving') return handleDriving(request, env);
     // everything else is the site's own "send a push to the other person" call.
     return handlePush(request, env);
   },
@@ -164,11 +167,8 @@ async function handleHeartbeat(request, env) {
 
   const title = (sender === 'parv' ? 'Parv' : 'Riti') + ' is thinking of you 💗';
   const link = SITE + '/index.html?moment=heart&who=' + sender;
-  // one notification, never two: relayed to the car, or pushed, never both
-  if (await tgRelay('heart', recipient, env, accessToken, gate.tgEnabled)) {
-    console.log('heart: ' + sender + ' -> ' + recipient + ' via telegram');
-    return json({ ok: true, sent: 1, relay: 'telegram' });
-  }
+  // the car gets a readable copy ALONGSIDE the push, never instead of it
+  const relayed = await tgRelay('heart', recipient, env, accessToken, gate);
   const devices = await getTokens(recipient, accessToken);
   let sent = 0;
   for (const d of devices) {
@@ -176,8 +176,8 @@ async function handleHeartbeat(request, env) {
     if (res.ok) sent++;
     else if (res.dead) await deleteDoc(d.name, accessToken);
   }
-  console.log('heart: ' + sender + ' -> ' + recipient + ' sent ' + sent + '/' + devices.length);
-  return json({ ok: true, sent });
+  console.log('heart: ' + sender + ' -> ' + recipient + ' sent ' + sent + '/' + devices.length + (relayed ? ' + car' : ''));
+  return json({ ok: true, sent, car: relayed });
 }
 
 /* ══════════════ "got home safe" (POST /automation/home) ══════════════
@@ -241,7 +241,7 @@ async function getHomeCfg(accessToken) {
   const d = {
     enabled: true, rule: 'apart', onePerDay: true, afterHour: 18,
     homes: { 'riti-noida': true, 'riti-gurugram': true, 'parv-rohtak': true, 'parv-gurugram': true },
-    muteAll: false, nHome: { riti: true, parv: true }, tgEnabled: false
+    muteAll: false, nHome: { riti: true, parv: true }, tgEnabled: false, tgDriving: false, tgDrivingAt: 0
   };
   try {
     const r = await fetch(DOCS + '/settings/app', { headers: { Authorization: 'Bearer ' + accessToken } });
@@ -257,6 +257,8 @@ async function getHomeCfg(accessToken) {
     if ('n_home_riti' in f) d.nHome.riti = fval(f.n_home_riti) !== false;
     if ('n_home_parv' in f) d.nHome.parv = fval(f.n_home_parv) !== false;
     d.tgEnabled = fval(f.tgEnabled) === true;   // car relay: OFF unless the dev panel explicitly turned it on
+    d.tgDriving = fval(f.tgDriving) === true;
+    d.tgDrivingAt = f.tgDrivingAt ? Number(f.tgDrivingAt.integerValue) : 0;
   } catch (e) {}
   return d;
 }
@@ -264,13 +266,15 @@ async function getHomeCfg(accessToken) {
 /* the site's per-type notification gate (Settings matrix). n_<type>_<recipient>
    booleans + a master muteAll. Absent key = allowed (on by default). */
 async function getNotif(accessToken) {
-  const d = { muteAll: false, n: {}, tgEnabled: false };
+  const d = { muteAll: false, n: {}, tgEnabled: false, tgDriving: false, tgDrivingAt: 0 };
   try {
     const r = await fetch(DOCS + '/settings/app', { headers: { Authorization: 'Bearer ' + accessToken } });
     if (!r.ok) return d;
     const f = (await r.json()).fields || {};
     d.muteAll = fval(f.muteAll) === true;
     d.tgEnabled = fval(f.tgEnabled) === true;   // car relay: OFF unless the dev panel explicitly turned it on
+    d.tgDriving = fval(f.tgDriving) === true;
+    d.tgDrivingAt = f.tgDrivingAt ? Number(f.tgDrivingAt.integerValue) : 0;
     for (const k in f) if (k.indexOf('n_') === 0) d.n[k] = fval(f[k]);
   } catch (e) {}
   return d;
@@ -390,13 +394,10 @@ async function handleHomeArrival(request, env) {
   // at most one ping per IST day
   if (cfg.onePerDay && state.sentDay === istDay(now)) { console.log('home: already sent today'); return json({ ok: true, muted: 'already-today' }); }
 
-  // one notification, never two. Placed AFTER every mute rule above, so the relay
-  // inherits muteAll, the recipient toggle, the apart/evening rules and one-per-day.
-  if (await tgRelay('home', recipient, env, accessToken, cfg.tgEnabled)) {
-    if (cfg.onePerDay) await setArrival(sender, { sentDay: istDay(now) }, accessToken);
-    console.log('home: ' + sender + '(' + (home || '?') + ') -> ' + recipient + ' via telegram');
-    return json({ ok: true, sent: 1, relay: 'telegram' });
-  }
+  // the car gets a readable copy ALONGSIDE the push, never instead of it. Placed
+  // AFTER every mute rule above, so the bot inherits muteAll, the recipient toggle,
+  // the apart/evening rules and one-per-day: a muted arrival stays muted everywhere.
+  const relayed = await tgRelay('home', recipient, env, accessToken, cfg);
   const devices = await getTokens(recipient, accessToken);
   const link = SITE + '/index.html?moment=home&who=' + sender;   // tap -> Home plays the "got home safe" animation
   let sent = 0;
@@ -406,8 +407,41 @@ async function handleHomeArrival(request, env) {
     else if (res.dead) await deleteDoc(d.name, accessToken);
   }
   if (sent > 0 && cfg.onePerDay) await setArrival(sender, { sentDay: istDay(now) }, accessToken);
-  console.log('home: ' + sender + '(' + (home || '?') + ') -> ' + recipient + ' sent ' + sent + '/' + devices.length);
-  return json({ ok: true, sent });
+  console.log('home: ' + sender + '(' + (home || '?') + ') -> ' + recipient + ' sent ' + sent + '/' + devices.length + (relayed ? ' + car' : ''));
+  return json({ ok: true, sent, car: relayed });
+}
+
+/* POST /automation/driving  { "driving": true|false }
+   Two iPhone Personal Automations on Parv's phone call this: CarPlay (or the car's
+   Bluetooth) Connects sends true, Disconnects sends false. Auth is HOME_SECRET_PARV,
+   the secret his Shortcuts already hold, because this only ever says something about
+   him and can send nobody a notification.
+   Riti's key is refused: the relay is Parv-only, so her car is not a thing here. */
+async function handleDriving(request, env) {
+  if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+  const secret = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  if (!secret || !env.HOME_SECRET_PARV || !timingSafeEqual(secret, env.HOME_SECRET_PARV)) {
+    console.log('driving: bad key');
+    return json({ error: 'unauthorized' }, 401);
+  }
+  let body = {};
+  try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
+  const driving = body.driving === true || body.driving === 'true' || body.driving === 1;
+  let sa;
+  try { sa = JSON.parse(env.SERVICE_ACCOUNT); } catch (e) { return json({ error: 'server' }, 500); }
+  const accessToken = await getAccessToken(sa);
+  if (!accessToken) return json({ error: 'server' }, 500);
+  const now = Date.now();
+  try {
+    const q = 'updateMask.fieldPaths=tgDriving&updateMask.fieldPaths=tgDrivingAt';
+    await fetch(DOCS + '/settings/app?' + q, {
+      method: 'PATCH', headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: { tgDriving: { booleanValue: driving }, tgDrivingAt: { integerValue: String(now) } } })
+    });
+  } catch (e) { return json({ error: 'server' }, 500); }
+  console.log('driving: parv ' + (driving ? 'in the car' : 'out of the car') + (body.source ? ' (' + body.source + ')' : ''));
+  await healthMark('driving', accessToken, driving ? 'in the car' : 'out of the car');
+  return json({ ok: true, driving: driving, at: now });
 }
 
 /* GET /widget/status - the single read a Home Screen widget needs, and the only way
@@ -1124,8 +1158,22 @@ async function tgSend(token, chatId, text) {
    relayed for any reason, so the caller sends over FCM exactly as it always did.
    Every outcome is stamped into workerHealth/telegram, which the dev panel reads
    (CRON_MAX is an explicit id allowlist, so this doc is never read as a cron). */
-async function tgRelay(kind, recipient, env, accessToken, enabled) {
-  if (recipient !== 'parv' || enabled !== true) return false;
+/* Is Parv in the car right now?
+   The push is the everyday channel and always goes out. The bot is the CAR channel
+   and rides ALONGSIDE it, only while the car is connected, because CarPlay will not
+   show a web push at all and will not show any notification's body.
+   So: no car signal, no bot. Until the two Shortcuts are set up this stays silent,
+   which is why the dev panel says "waiting for the car" rather than just "on".
+   A forgotten disconnect expires, so a dead automation costs a quiet bot, never a
+   missed notification: the push went out either way. */
+const DRIVING_TTL_MS = 6 * 3600000;
+function inCar(cfg, now) {
+  if (cfg.tgDriving !== true || !cfg.tgDrivingAt) return false;   // no car, no bot
+  return (now - cfg.tgDrivingAt) <= DRIVING_TTL_MS;               // a forgotten disconnect expires
+}
+async function tgRelay(kind, recipient, env, accessToken, cfg) {
+  if (recipient !== 'parv' || !cfg || cfg.tgEnabled !== true) return false;
+  if (!inCar(cfg, Date.now())) return false;
   const token = kind === 'home' ? env.TELEGRAM_BOT_HOME : env.TELEGRAM_BOT_HEART;
   const r = await tgSend(token, env.TELEGRAM_CHAT_PARV, tgStamp());
   await healthMark('telegram', accessToken, kind + ': ' + (r.ok ? 'sent' : 'FAILED, fell back to push (' + r.why + ')'));

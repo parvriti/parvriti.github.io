@@ -64,6 +64,7 @@ const home = (person, body) => worker.fetch(new Request('https://w/automation/ho
 const override = (token, body) => worker.fetch(new Request('https://w/home/override', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env).then(async r => ({ status: r.status, j: await r.json() }));
 const cron = async (c, when) => { const p = []; await worker.scheduled({ cron: c, scheduledTime: when }, env, { waitUntil: x => p.push(x) }); await Promise.all(p); };
 const reset = () => { store = { 'settings/app': { muteAll: B(true) } }; failGet = {}; pushes = []; patches = []; gets = []; tokenDocs = []; lastTokenUrl = ''; tg = []; tgFail = 0; };
+const driving = (person, body, method) => worker.fetch(new Request('https://w/automation/driving', { method: method || 'POST', headers: { Authorization: 'Bearer SECRET-' + person.toUpperCase(), 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body) }), env).then(async r => ({ code: r.status, body: await r.json() }));
 const widget = (key, e) => worker.fetch(new Request('https://w/widget/status', { headers: key ? { Authorization: 'Bearer ' + key } : {} }), e || env).then(async r => ({ code: r.status, body: await r.json() }));
 const heart = (person) => worker.fetch(new Request('https://w/automation/heartbeat', { method: 'POST', headers: { Authorization: 'Bearer SECRET-' + person.toUpperCase(), 'Content-Type': 'application/json' }, body: '{}' }), env).then(r => r.json());
 const health = (token) => worker.fetch(new Request('https://w/dev/health', { method: 'POST', headers: { Authorization: 'Bearer ' + token } }), env).then(async r => ({ status: r.status, j: await r.json(), raw: '' }));
@@ -248,61 +249,60 @@ console.log('\n7. hourly token counts, so the dot can see a dead push target wit
   check('UNREADABLE tokens leave the old counts alone (never writes a false zero)', val('workerHealth/tokens','riti') === 1 && val('workerHealth/tokens','parv') === 4, JSON.stringify(store['workerHealth/tokens']));
 }
 
-console.log('\n8. the car relay: Telegram carries the sentence to CarPlay, and NEVER doubles up with a push');
+console.log('\n8. the car relay: the bot rides ALONGSIDE the push, and only in the car');
 {
-  const ON  = { tgEnabled: B(true) };
-  const OFF = {};
+  const CAR = (ms) => ({ tgEnabled: B(true), tgDriving: B(true), tgDrivingAt: I(ms) });
   const arrive = () => home('riti', { home: 'riti-noida' });   // riti arrives -> parv is the recipient
 
   // default OFF: nothing changes for anyone
-  reset(); store['settings/app'] = OFF; tokenDocs = [tokDoc('parv')];
+  reset(); store['settings/app'] = {}; tokenDocs = [tokDoc('parv')];
   NOW = Date.UTC(2026, 8, 20, 6, 0); await arrive();
   check('relay off by default: push sent, Telegram untouched', pushes.length === 1 && tg.length === 0);
 
-  // ON: the car gets it and the push is SKIPPED (this is the whole point)
-  reset(); store['settings/app'] = ON; tokenDocs = [tokDoc('parv')];
+  // ON and in the car: BOTH. The push is the everyday one, the bot is the readable one.
+  reset(); store['settings/app'] = CAR(Date.UTC(2026, 8, 21, 5, 45)); tokenDocs = [tokDoc('parv')];
   NOW = Date.UTC(2026, 8, 21, 6, 0); const r1 = await arrive();
-  check('relay on: exactly one Telegram message', tg.length === 1);
-  check('relay on: NO push, so no double notification', pushes.length === 0, JSON.stringify(pushes));
-  check('relay on: the response says so', r1.relay === 'telegram');
+  check('in the car: the push still goes out', pushes.length === 1, JSON.stringify(r1));
+  check('in the car: and the bot goes out too', tg.length === 1);
+  check('the reply says the car got a copy', r1.car === true && r1.sent === 1, JSON.stringify(r1));
   check('home uses the HOME bot token', tg[0].token === 'TG-HOME');
   check('the body is a clock time, never the sentence (CarPlay drops it anyway)', /^\d{1,2}:\d{2} (AM|PM)$/.test(tg[0].body.text), tg[0].body.text);
   check('it goes to the configured chat', tg[0].body.chat_id === '974797101');
   check('the outcome is stamped for the dev panel', String(val('workerHealth/telegram','note') || '').indexOf('home: sent') === 0, JSON.stringify(store['workerHealth/telegram']));
-  check('one-per-day is still stamped when relayed', val('homeArrivals/riti','sentDay') === '2026-09-21', JSON.stringify(store['homeArrivals/riti']));
 
-  // the heartbeat uses the OTHER bot
-  reset(); store['settings/app'] = ON; tokenDocs = [tokDoc('parv')];
+  // the heartbeat uses the OTHER bot, same rules
+  reset(); store['settings/app'] = CAR(Date.UTC(2026, 8, 22, 5, 45)); tokenDocs = [tokDoc('parv')];
   NOW = Date.UTC(2026, 8, 22, 6, 0); await heart('riti');
   check('heartbeat relays on the HEART bot', tg.length === 1 && tg[0].token === 'TG-HEART');
-  check('heartbeat sends no push when relayed', pushes.length === 0);
+  check('heartbeat still pushes as well', pushes.length === 1);
 
-  // a Telegram failure must FALL BACK, never swallow the notification
-  reset(); store['settings/app'] = ON; tokenDocs = [tokDoc('parv')]; tgFail = 502;
-  NOW = Date.UTC(2026, 8, 23, 6, 0); await arrive();
-  check('Telegram down: falls back to a push, nothing is lost', tg.length === 1 && pushes.length === 1);
+  // a Telegram failure costs the car copy, never the notification
+  reset(); store['settings/app'] = CAR(Date.UTC(2026, 8, 23, 5, 45)); tokenDocs = [tokDoc('parv')]; tgFail = 502;
+  NOW = Date.UTC(2026, 8, 23, 6, 0); const r2 = await arrive();
+  check('Telegram down: the push still lands, nothing is lost', pushes.length === 1, JSON.stringify(r2));
+  check('and the reply does not claim the car got it', r2.car === false);
   check('and the failure is recorded for the panel', String(val('workerHealth/telegram','note') || '').indexOf('FAILED') > -1, String(val('workerHealth/telegram','note')));
 
-  // a missing secret behaves exactly like the relay being off
-  reset(); store['settings/app'] = ON; tokenDocs = [tokDoc('parv')];
+  // a missing secret is just a quiet bot
+  reset(); store['settings/app'] = CAR(Date.UTC(2026, 8, 24, 5, 45)); tokenDocs = [tokDoc('parv')];
   const noTok = Object.assign({}, env, { TELEGRAM_BOT_HOME: '' });
   NOW = Date.UTC(2026, 8, 24, 6, 0);
   await worker.fetch(new Request('https://w/automation/home', { method: 'POST', headers: { Authorization: 'Bearer SECRET-RITI', 'Content-Type': 'application/json' }, body: JSON.stringify({ home: 'riti-noida' }) }), noTok);
-  check('a missing token degrades to a push, never to silence', tg.length === 0 && pushes.length === 1);
+  check('a missing token costs the car copy, not the push', tg.length === 0 && pushes.length === 1);
 
   // Riti is never relayed: the bots are named for HER, and they are Parv's phone only
-  reset(); store['settings/app'] = ON; tokenDocs = [tokDoc('riti')];
+  reset(); store['settings/app'] = CAR(Date.UTC(2026, 8, 25, 5, 45)); tokenDocs = [tokDoc('riti')];
   NOW = Date.UTC(2026, 8, 25, 6, 0); await home('parv', { home: 'parv-gurugram' });
   check('Riti is never relayed, her path is untouched', tg.length === 0 && pushes.length === 1);
 
-  // every existing mute still wins: the relay sits AFTER them
-  reset(); store['settings/app'] = { tgEnabled: B(true), muteAll: B(true) }; tokenDocs = [tokDoc('parv')];
+  // every existing mute still wins: a muted arrival is muted EVERYWHERE, bot included
+  reset(); store['settings/app'] = Object.assign(CAR(Date.UTC(2026, 8, 26, 5, 45)), { muteAll: B(true) }); tokenDocs = [tokDoc('parv')];
   NOW = Date.UTC(2026, 8, 26, 6, 0); await arrive();
-  check('muteAll still silences everything, relay included', tg.length === 0 && pushes.length === 0);
+  check('muteAll still silences everything, bot included', tg.length === 0 && pushes.length === 0);
 
-  reset(); store['settings/app'] = { tgEnabled: B(true), n_home_parv: B(false) }; tokenDocs = [tokDoc('parv')];
+  reset(); store['settings/app'] = Object.assign(CAR(Date.UTC(2026, 8, 27, 5, 45)), { n_home_parv: B(false) }); tokenDocs = [tokDoc('parv')];
   NOW = Date.UTC(2026, 8, 27, 6, 0); await arrive();
-  check("the recipient's own opt-out still wins over the relay", tg.length === 0 && pushes.length === 0);
+  check("the recipient's own opt-out still silences the bot too", tg.length === 0 && pushes.length === 0);
 }
 
 console.log('\n9. /widget/status: one read-only line for a Home Screen widget, and it can never send');
@@ -341,6 +341,60 @@ console.log('\n9. /widget/status: one read-only line for a Home Screen widget, a
   reset();   // no homeState doc at all: a first run, before anyone has arrived anywhere
   const r5 = await widget('W-PARV');
   check('a missing doc degrades to away, it never throws', r5.code === 200 && r5.body.state === 'away', JSON.stringify(r5));
+}
+
+console.log('\n10. the car gate: the bot only takes over while Parv is actually in the car');
+{
+  const arrive = () => home('riti', { home: 'riti-noida' });
+  const H = 3600000;
+
+  // never reported: behaves exactly as before the gate existed, so forgetting to
+  // wire up the Shortcuts can never silently kill the relay
+  reset(); store['settings/app'] = { tgEnabled: B(true) }; tokenDocs = [tokDoc('parv')];
+  NOW = Date.UTC(2026, 8, 20, 6, 0); await arrive();
+  check('no car signal ever: push only, the bot stays out of it', pushes.length === 1 && tg.length === 0);
+
+  // in the car
+  reset(); store['settings/app'] = { tgEnabled: B(true), tgDriving: B(true), tgDrivingAt: I(Date.UTC(2026, 8, 21, 5, 30)) };
+  tokenDocs = [tokDoc('parv')]; NOW = Date.UTC(2026, 8, 21, 6, 0); await arrive();
+  check('in the car: both, the push to read later and the bot to read now', tg.length === 1 && pushes.length === 1);
+
+  // out of the car: this is the whole point, he gets the real push back
+  reset(); store['settings/app'] = { tgEnabled: B(true), tgDriving: B(false), tgDrivingAt: I(Date.UTC(2026, 8, 22, 5, 30)) };
+  tokenDocs = [tokDoc('parv')]; NOW = Date.UTC(2026, 8, 22, 6, 0); await arrive();
+  check('out of the car: a normal push, and the bot stays quiet', pushes.length === 1 && tg.length === 0);
+
+  // a disconnect that never fired must not pin him to Telegram forever
+  reset(); store['settings/app'] = { tgEnabled: B(true), tgDriving: B(true), tgDrivingAt: I(Date.UTC(2026, 8, 23, 6, 0) - 7 * H) };
+  tokenDocs = [tokDoc('parv')]; NOW = Date.UTC(2026, 8, 23, 6, 0); await arrive();
+  check('a stale "in the car" expires back to a push', pushes.length === 1 && tg.length === 0);
+
+  reset(); store['settings/app'] = { tgEnabled: B(true), tgDriving: B(true), tgDrivingAt: I(Date.UTC(2026, 8, 24, 6, 0) - 5 * H) };
+  tokenDocs = [tokDoc('parv')]; NOW = Date.UTC(2026, 8, 24, 6, 0); await arrive();
+  check('a long drive inside the window still relays', tg.length === 1 && pushes.length === 1);
+
+  // the heartbeat obeys the same gate
+  reset(); store['settings/app'] = { tgEnabled: B(true), tgDriving: B(false), tgDrivingAt: I(Date.UTC(2026, 8, 25, 5, 0)) };
+  tokenDocs = [tokDoc('parv')]; NOW = Date.UTC(2026, 8, 25, 6, 0); await heart('riti');
+  check('the heartbeat obeys the car gate too', pushes.length === 1 && tg.length === 0);
+
+  // the endpoint
+  reset(); NOW = Date.UTC(2026, 8, 26, 6, 0);
+  const on = await driving('parv', { driving: true, source: 'carplay' });
+  check('CarPlay connect is accepted', on.code === 200 && on.body.driving === true, JSON.stringify(on));
+  check('and it records both fields', val('settings/app', 'tgDriving') === true && val('settings/app', 'tgDrivingAt') === NOW, JSON.stringify(store['settings/app']));
+  check('it never sends anything, it only flips a flag', pushes.length === 0 && tg.length === 0);
+
+  reset(); NOW = Date.UTC(2026, 8, 27, 6, 0);
+  const off = await driving('parv', { driving: false, source: 'carplay' });
+  check('disconnect is accepted', off.code === 200 && off.body.driving === false);
+  check('and records the "out" with its time', val('settings/app', 'tgDriving') === false && val('settings/app', 'tgDrivingAt') === NOW);
+
+  reset();
+  check("Riti's key cannot drive Parv's car", (await driving('riti', { driving: true })).code === 401);
+  check('GET is refused', (await driving('parv', null, 'GET')).code === 405);
+  check('a missing body is not a crash', [200, 400].indexOf((await driving('parv', {})).code) > -1);
+  check('an empty body reads as NOT driving, the safe way round', val('settings/app', 'tgDriving') === false);
 }
 
 Date.now = realNow;
