@@ -67,5 +67,48 @@ console.log('\nC. the push worker drifts to a different SDK version than the pag
   fs.rmSync(d, { recursive: true, force: true });
 }
 
+/* The sign-in allowlist is written in three places that cannot see each other: the
+   client, the worker, and the Firestore rules. They drift silently, and the failure
+   mode is one of us quietly losing access, or worse, keeping it after we meant to
+   remove it. So assert they agree. The rules file is gitignored (it is a local mirror
+   of the console), so skip that third of the check when it is absent rather than
+   failing a fresh clone. */
+console.log('\n8. the sign-in allowlist agrees across client, worker and rules');
+{
+  const list = (src, name) => {
+    let k = src.indexOf('const ' + name + ' = [');
+    if (k < 0) k = src.indexOf('var ' + name + ' = [');
+    if (k < 0) return null;
+    const a = src.indexOf('[', k), b = src.indexOf(']', a);
+    const m = src.slice(a, b).match(/'[^']+'/g);
+    return m ? m.map(x => x.slice(1, -1).toLowerCase()).sort() : null;
+  };
+  const clientSrc = fs.readFileSync(R + '/js/common.js', 'utf8');
+  const workerSrc = fs.readFileSync(R + '/push-worker/worker.js', 'utf8');
+  const cl = list(clientSrc, 'ALLOWED'), wk = list(workerSrc, 'ALLOWED');
+  check('client and worker both declare an allowlist', !!cl && !!wk, 'client=' + cl + ' worker=' + wk);
+  check('client allowlist == worker allowlist', JSON.stringify(cl) === JSON.stringify(wk), JSON.stringify(cl) + ' vs ' + JSON.stringify(wk));
+
+  const admins = list(workerSrc, 'ADMINS');
+  check('every admin is on the allowlist', !!admins && admins.every(a => cl.indexOf(a) > -1), JSON.stringify(admins));
+
+  const rulesPath = R + '/firestore-rules/firestore.rules';
+  if (!fs.existsSync(rulesPath)) {
+    console.log('  · rules mirror absent (gitignored), skipped that third');
+  } else {
+    const rules = fs.readFileSync(rulesPath, 'utf8');
+    const grab = (fn) => {
+      const i = rules.indexOf('function ' + fn + '()');
+      if (i < 0) return null;
+      const seg = rules.slice(i, rules.indexOf('}', i));
+      const m = seg.match(/'[^']+@[^']+'/g);
+      return m ? m.map(x => x.slice(1, -1).toLowerCase()).sort() : null;
+    };
+    const ok = grab('ok'), parv = grab('parv');
+    check('rules ok() == the client allowlist', JSON.stringify(ok) === JSON.stringify(cl), JSON.stringify(ok) + ' vs ' + JSON.stringify(cl));
+    check('rules parv() == the worker ADMINS list', JSON.stringify(parv) === JSON.stringify(admins), JSON.stringify(parv) + ' vs ' + JSON.stringify(admins));
+  }
+}
+
 console.log('\nPASS ' + pass + '  FAIL ' + fail);
 process.exit(fail ? 1 : 0);

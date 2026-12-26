@@ -307,6 +307,19 @@
           (a.home || 'somewhere') + ', ' + ago(a.at) + (days > 14 ? ' (nothing in over 2 weeks: the Shortcut may be switched off)' : ''));
       });
     }
+    /* The bot's NAME is the notification: it is the only field CarPlay renders, so a
+       bot renamed in BotFather silently shows the wrong sentence, and a revoked token
+       shows nothing at all. Both fail in the car, where you cannot fix them. */
+    if (w.bots) {
+      [['home', 'got home safe'], ['heart', 'thinking of you']].forEach(function (pair) {
+        var b = w.bots[pair[0]] || {}, label = 'car bot: ' + pair[1];
+        if (b.state === 'ok') rows += chkRow(label, 'ok', '\u201c' + esc(b.name) + '\u201d' + (b.username ? ' \u00b7 @' + esc(b.username) : ''));
+        else if (b.state === 'renamed') rows += chkRow(label, 'warn', 'named \u201c' + esc(b.name) + '\u201d, the car would show that instead of \u201c' + esc(b.expected) + '\u201d');
+        else if (b.state === 'revoked') rows += chkRow(label, 'warn', 'token rejected by Telegram (revoked in BotFather?), the car gets nothing');
+        else if (b.state === 'nosecret') rows += chkRow(label, 'warn', 'no token set, the car gets nothing');
+        else rows += chkRow(label, 'unknown', 'could not reach Telegram, try again');
+      });
+    }
     var miss = Object.keys(w.secrets || {}).filter(function (k) { return !w.secrets[k]; });
     rows += chkRow('worker secrets', miss.length ? 'warn' : 'ok', miss.length ? ('MISSING: ' + miss.join(', ')) : 'all present');
     return rows;
@@ -687,9 +700,19 @@
     var rows = '<div class="dev-home-r ' + (on ? 'ok' : '') + '"><b>' + (on ? 'on' : 'off') + '</b><span>' +
       (on ? 'the bot rides along in the car' : 'pushes only') + '</span></div>';
     if (on) {
-      var carTxt = inCar ? 'in the car \u00b7 ' + esc(ago(at))
-        : (at > 0 ? 'not in the car \u00b7 ' + esc(ago(at)) : 'no car signal yet, set up the two Shortcuts');
-      rows += '<div class="dev-home-r ' + (inCar ? 'ok' : (at > 0 ? '' : 'warn')) + '"><b>car</b><span>' + carTxt + '</span></div>';
+      /* A dead CarPlay automation cannot be detected directly: it simply stops calling.
+         Its silence is the only signal, so a signal that has not moved in two weeks is
+         flagged the same way a silent Arrive Shortcut is. Same threshold, same wording. */
+      var STALE = 14 * 86400000;
+      var stale = at > 0 && !inCar && (Date.now() - at) > STALE;
+      var carTxt, carState;
+      if (inCar) { carTxt = 'in the car \u00b7 ' + esc(ago(at)); carState = 'ok'; }
+      else if (at > 0) {
+        carTxt = 'not in the car \u00b7 ' + esc(ago(at)) +
+          (stale ? ' <span class="dev-flag">\u26a0 nothing in over 2 weeks: the automation may be switched off</span>' : '');
+        carState = stale ? 'warn' : '';
+      } else { carTxt = 'no car signal yet, set up the two Shortcuts'; carState = 'warn'; }
+      rows += '<div class="dev-home-r ' + carState + '"><b>car</b><span>' + carTxt + '</span></div>';
     }
     if (tgBeat && tgBeat.at) {
       var failed = String(tgBeat.note || '').indexOf('FAILED') > -1;

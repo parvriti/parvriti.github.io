@@ -17,9 +17,9 @@ var CACHE = 'parvriti-v150';
    would deserve a real version bump (release.sh bump), whose install is fully atomic.
    r2 (2026-09-18): "Notifications off on purpose" button + its note, one-line action pills.
    r3 (2026-09-18): shorter Faults card note.
-   r4+r5 (2026-12-26): dev-panel Car notifications card, then its car-gate rows. Panel only.
-   Keep this log terse: a test asserts REVISION stays within 900 chars of CACHE. */
-var REVISION = 5;
+   r4-r6 (2026-12-26): dev-panel Car card, its car-gate rows, then the bot-identity checks.
+   Panel only. Keep this log terse: a test asserts REVISION is within 900 chars of CACHE. */
+var REVISION = 6;
 var CORE = [
   'index.html', 'open-when.html', 'board.html', 'doodles.html', 'periods.html', 'settings.html', 'dev.html',
   'css/styles.css?v=150', 'css/theme.css?v=150',

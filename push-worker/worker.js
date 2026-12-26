@@ -24,6 +24,16 @@
 
 const PROJECT_ID = 'parvriti';
 const ALLOWED = ['parvbajaj2000@gmail.com', 'aritika2000@gmail.com', 'parvbajaj2480@gmail.com'];
+/* The two sentences, written once. Each is the title of a push AND the required
+   NAME of the bot that carries it to the car, because the name is the only field
+   CarPlay renders. /dev/health asserts Telegram's reported names against these, so
+   the check cannot drift from what we actually send. Keep the emoji: it is part of
+   the name in BotFather. */
+function heartTitle(sender) { return (sender === 'parv' ? 'Parv' : 'Riti') + ' is thinking of you \u{1F497}'; }
+function homeTitle(sender)  { return (sender === 'riti' ? 'Riti' : 'Parv') + ' got home safe \u{1F3E1}'; }
+/* the bots exist to tell PARV about RITI, so their names are always Riti's phrasing */
+const BOT_NAMES = { heart: heartTitle('riti'), home: homeTitle('riti') };
+
 const ADMINS = ['parvbajaj2000@gmail.com', 'parvbajaj2480@gmail.com'];   // Parv's accounts: the only callers of the dev-panel /home/override
 const SITE = 'https://parvriti.github.io';
 const CORS = {
@@ -165,7 +175,7 @@ async function handleHeartbeat(request, env) {
   if (gate.muteAll) { console.log('heart: muted-all'); return json({ ok: true, muted: 'all' }); }
   if (gate.n['n_heart_' + recipient] === false) { console.log('heart: ' + recipient + ' opted out'); return json({ ok: true, muted: 'heart' }); }
 
-  const title = (sender === 'parv' ? 'Parv' : 'Riti') + ' is thinking of you 💗';
+  const title = heartTitle(sender);
   const link = SITE + '/index.html?moment=heart&who=' + sender;
   // the car gets a readable copy ALONGSIDE the push, never instead of it
   const relayed = await tgRelay('heart', recipient, env, accessToken, gate);
@@ -293,7 +303,7 @@ async function handleHomeArrival(request, env) {
   if (!sender) { console.log('home: bad key'); return json({ error: 'unauthorized' }, 401); }
 
   const recipient = sender === 'riti' ? 'parv' : 'riti';
-  const title = (sender === 'riti' ? 'Riti' : 'Parv') + ' got home safe 🏡';
+  const title = homeTitle(sender);
 
   // coarse home label from the body + optional event ('arrive' default, or
   // 'leave' from the silent Leave automations). Read the body once.
@@ -681,8 +691,11 @@ async function handleDevHealth(request, env) {
     secrets: {   // presence only. A missing one here is why pushes or flights died.
       serviceAccount: !!env.SERVICE_ACCOUNT, firebaseApiKey: !!env.FIREBASE_API_KEY,
       homeSecretParv: !!env.HOME_SECRET_PARV, homeSecretRiti: !!env.HOME_SECRET_RITI,
-      aerodataboxKey: !!env.AERODATABOX_KEY
-    }
+      aerodataboxKey: !!env.AERODATABOX_KEY,
+      telegramBotHome: !!env.TELEGRAM_BOT_HOME, telegramBotHeart: !!env.TELEGRAM_BOT_HEART,
+      telegramChatParv: !!env.TELEGRAM_CHAT_PARV
+    },
+    bots: null   // filled below; null means we did not ask
   };
   let sa;
   try { sa = JSON.parse(env.SERVICE_ACCOUNT); } catch (e) { out.ok = false; out.error = 'no service account'; return json(out); }
@@ -700,8 +713,31 @@ async function handleDevHealth(request, env) {
       riti: b ? { at: b.at, home: b.home, leftAt: b.leftAt } : null
     };
   } catch (e) {}
+  /* The bot's NAME is the notification: it is the only field CarPlay renders. A token
+     revoked in BotFather, or a bot renamed there, breaks the car silently and you find
+     out while driving. So ask Telegram who each bot currently is, and compare against
+     the same constants that title the pushes. Two fetches, only on the Probe button. */
+  out.bots = {
+    home:  await botIdentity(env.TELEGRAM_BOT_HOME,  BOT_NAMES.home),
+    heart: await botIdentity(env.TELEGRAM_BOT_HEART, BOT_NAMES.heart)
+  };
   console.log('dev-health: served to ' + v.email);
   return json(out);
+}
+
+/* Ask Telegram who a bot is. Never throws: an unreachable Telegram must read as
+   "unknown" in the panel, never as "your bot is broken", exactly like getArrival. */
+async function botIdentity(token, expected) {
+  if (!token) return { state: 'nosecret', expected: expected };
+  try {
+    const r = await fetch('https://api.telegram.org/bot' + token + '/getMe');
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401) return { state: 'revoked', expected: expected };
+    if (!r.ok || !d || d.ok !== true || !d.result) return { state: 'unknown', expected: expected };
+    const name = d.result.first_name || '';
+    return { state: name === expected ? 'ok' : 'renamed', name: name,
+             username: d.result.username || '', expected: expected };
+  } catch (e) { return { state: 'unknown', expected: expected }; }
 }
 
 /* ══════════════ midnight birthday / anniversary push ══════════════ */

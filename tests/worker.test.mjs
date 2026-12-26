@@ -20,6 +20,9 @@ const env = { HOME_SECRET_PARV: 'SECRET-PARV', HOME_SECRET_RITI: 'SECRET-RITI', 
 const DOCS = 'https://firestore.googleapis.com/v1/projects/parvriti/databases/(default)/documents';
 let store = {}, failGet = {}, pushes = [], patches = [], gets = [], oauth = 0, tokenDocs = [], lastTokenUrl = '';
 let tg = [], tgFail = 0;   // the car relay: every Telegram call, and a forced-failure switch
+// getMe answers: what each bot is CURRENTLY named, and a way to force a revoked token
+const BOT_HOME = 'Riti got home safe \u{1F3E1}', BOT_HEART = 'Riti is thinking of you \u{1F497}';
+let tgNames = {}, tgMeFail = {};
 const I = n => ({ integerValue: String(n) }), S = s => ({ stringValue: s }), B = b => ({ booleanValue: b });
 const val = (path, f) => { const v = store[path] && store[path][f]; if (!v) return undefined; return 'integerValue' in v ? +v.integerValue : 'booleanValue' in v ? v.booleanValue : v.stringValue; };
 const resp = (status, obj) => new Response(JSON.stringify(obj == null ? {} : obj), { status, headers: { 'content-type': 'application/json' } });
@@ -38,7 +41,16 @@ globalThis.fetch = async (url, opts) => {
     return resp(200, [{ document: { name: DOCS + '/deviceTokens/' + person, fields: { token: S('tok-' + person), person: S(person) } } }]);
   }
   if (url.startsWith('https://api.telegram.org/')) {
-    tg.push({ token: url.split('/bot')[1].split('/')[0], body: JSON.parse(opts.body || '{}') });
+    const tok = url.split('/bot')[1].split('/')[0];
+    if (/\/getMe$/.test(url)) {
+      if (tgMeFail[tok]) return resp(tgMeFail[tok], { ok: false, description: 'Unauthorized' });
+      const n = tgNames[tok];
+      if (n === undefined) return resp(200, { ok: false });
+      // a realistic username: a real one never contains the token, which is what the
+      // "no bot TOKEN is ever in the reply" assertion below is actually checking
+      return resp(200, { ok: true, result: { first_name: n, username: tok === 'TG-HOME' ? 'riti_tele_bot' : 'parvriti_bot' } });
+    }
+    tg.push({ token: tok, body: JSON.parse(opts.body || '{}') });
     return tgFail ? resp(tgFail, { ok: false, description: 'forced failure' }) : resp(200, { ok: true });
   }
   if (m === 'DELETE') return resp(200, {});
@@ -63,7 +75,7 @@ const worker = (await import('./worker-under-test.mjs')).default;
 const home = (person, body) => worker.fetch(new Request('https://w/automation/home', { method: 'POST', headers: { Authorization: 'Bearer SECRET-' + person.toUpperCase(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env).then(r => r.json());
 const override = (token, body) => worker.fetch(new Request('https://w/home/override', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), env).then(async r => ({ status: r.status, j: await r.json() }));
 const cron = async (c, when) => { const p = []; await worker.scheduled({ cron: c, scheduledTime: when }, env, { waitUntil: x => p.push(x) }); await Promise.all(p); };
-const reset = () => { store = { 'settings/app': { muteAll: B(true) } }; failGet = {}; pushes = []; patches = []; gets = []; tokenDocs = []; lastTokenUrl = ''; tg = []; tgFail = 0; };
+const reset = () => { store = { 'settings/app': { muteAll: B(true) } }; failGet = {}; pushes = []; patches = []; gets = []; tokenDocs = []; lastTokenUrl = ''; tg = []; tgFail = 0; tgNames = { 'TG-HOME': BOT_HOME, 'TG-HEART': BOT_HEART }; tgMeFail = {}; };
 const driving = (person, body, method) => worker.fetch(new Request('https://w/automation/driving', { method: method || 'POST', headers: { Authorization: 'Bearer SECRET-' + person.toUpperCase(), 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body) }), env).then(async r => ({ code: r.status, body: await r.json() }));
 const widget = (key, e) => worker.fetch(new Request('https://w/widget/status', { headers: key ? { Authorization: 'Bearer ' + key } : {} }), e || env).then(async r => ({ code: r.status, body: await r.json() }));
 const heart = (person) => worker.fetch(new Request('https://w/automation/heartbeat', { method: 'POST', headers: { Authorization: 'Bearer SECRET-' + person.toUpperCase(), 'Content-Type': 'application/json' }, body: '{}' }), env).then(r => r.json());
@@ -395,6 +407,42 @@ console.log('\n10. the car gate: the bot only takes over while Parv is actually 
   check('GET is refused', (await driving('parv', null, 'GET')).code === 405);
   check('a missing body is not a crash', [200, 400].indexOf((await driving('parv', {})).code) > -1);
   check('an empty body reads as NOT driving, the safe way round', val('settings/app', 'tgDriving') === false);
+}
+
+console.log('\n11. /dev/health knows who the bots currently ARE (the name IS the notification)');
+{
+  reset(); tokenDocs = [tokDoc('parv')];
+  let h = await health('TOKEN_PARV');
+  check('both bots report ok when named correctly', h.j.bots.home.state === 'ok' && h.j.bots.heart.state === 'ok', JSON.stringify(h.j.bots));
+  check('and it reports the name it actually saw', h.j.bots.home.name === BOT_HOME && h.j.bots.heart.name === BOT_HEART);
+  check('the expected name comes from the SAME constant that titles the push', h.j.bots.home.expected === BOT_HOME && h.j.bots.heart.expected === BOT_HEART);
+  check('no bot TOKEN is ever in the reply', (await healthRaw('TOKEN_PARV')).indexOf('TG-HOME') === -1);
+
+  // renamed in BotFather: the car would silently show the wrong sentence
+  reset(); tokenDocs = [tokDoc('parv')]; tgNames['TG-HEART'] = 'Riti thinks of u';
+  h = await health('TOKEN_PARV');
+  check('a renamed bot is caught', h.j.bots.heart.state === 'renamed' && h.j.bots.heart.name === 'Riti thinks of u', JSON.stringify(h.j.bots.heart));
+  check('and the other bot is unaffected', h.j.bots.home.state === 'ok');
+
+  // revoked token: the car gets nothing, and the push path is untouched
+  reset(); tokenDocs = [tokDoc('parv')]; tgMeFail['TG-HOME'] = 401;
+  h = await health('TOKEN_PARV');
+  check('a revoked token is caught', h.j.bots.home.state === 'revoked', JSON.stringify(h.j.bots.home));
+
+  // Telegram down must read as UNKNOWN, never as "your bot is broken"
+  reset(); tokenDocs = [tokDoc('parv')]; tgMeFail['TG-HEART'] = 500;
+  h = await health('TOKEN_PARV');
+  check('Telegram being down reads as unknown, not as a fault', h.j.bots.heart.state === 'unknown', JSON.stringify(h.j.bots.heart));
+  check('and /dev/health itself still succeeds', h.status === 200 && h.j.ok === true);
+
+  // an unset secret
+  reset(); tokenDocs = [tokDoc('parv')];
+  const envNoBot = Object.assign({}, env, { TELEGRAM_BOT_HOME: '' });
+  const r = await worker.fetch(new Request('https://w/dev/health', { method: 'POST', headers: { Authorization: 'Bearer TOKEN_PARV' } }), envNoBot);
+  const j = await r.json();
+  check('a missing bot token reports nosecret', j.bots.home.state === 'nosecret', JSON.stringify(j.bots.home));
+  check('and the secrets block shows it as false', j.secrets.telegramBotHome === false && j.secrets.telegramBotHeart === true);
+  check('the three new secrets are all reported', 'telegramBotHome' in j.secrets && 'telegramBotHeart' in j.secrets && 'telegramChatParv' in j.secrets);
 }
 
 Date.now = realNow;
