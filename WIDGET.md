@@ -3,8 +3,9 @@
 Read this file first. Everything on the server side is built, tested and deployed.
 Building the widget is two commands and one screen of code.
 
-Status: hook SHIPPED 2026-12-26. Widget NOT built yet. Endpoint is shut (401) until
-a secret is set, on purpose.
+Status: hook SHIPPED 2026-12-26. Secrets SET and endpoint LIVE since 2026-12-27.
+Widget itself NOT built yet. Everything on the server side is already wired: when you
+come to build the widget there is nothing to set up, just read the key and call it.
 
 ## What the widget shows
 
@@ -39,16 +40,26 @@ Authorization: Bearer <WIDGET_SECRET_PARV>
 Riti's key (`WIDGET_SECRET_RITI`) returns the same shape about Parv, so one widget
 build serves both phones.
 
-## Turning it on (do this when you build the widget)
+## It is already on. Where the keys are
+
+Both keys exist and are live. Nothing to generate, nothing to deploy.
+
+  * `WIDGET_SECRET_PARV` and `WIDGET_SECRET_RITI`, 256-bit url-safe, generated
+    2026-12-27 and uploaded with `wrangler secret put`.
+  * Your local copies are in `push-worker/.dev.vars` (gitignored). That is the ONLY
+    place they exist in readable form, so read them from there when you write the
+    widget. Read the key, never retype it:
 
 ```
 cd push-worker
-openssl rand -base64 24 | tr -d '\n' | npx wrangler secret put WIDGET_SECRET_PARV
+grep '^WIDGET_SECRET_PARV=' .dev.vars | cut -d= -f2-
 ```
 
-Keep a copy of that value: it goes in the widget's source. Do the same for
-`WIDGET_SECRET_RITI` only if Riti gets a widget too. No deploy is needed, secrets
-take effect immediately. To shut it off again: `npx wrangler secret delete WIDGET_SECRET_PARV`.
+Verified live on 2026-12-27: Parv's key returns Riti's state, Riti's key returns
+Parv's, and no key / a wrong key / a HOME_SECRET all return 401.
+
+To shut it off again: `npx wrangler secret delete WIDGET_SECRET_PARV`. That is the
+whole kill switch, no code change, effective immediately.
 
 ## Why it has its own secret
 
