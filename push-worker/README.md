@@ -147,6 +147,11 @@ feature needed no rules change. The worker reads it in both `getHomeCfg()` and
 | on | no | push only |
 | on | yes | push AND a bot message |
 
+Three routes reach the relay: `/automation/home`, `/automation/heartbeat` (the
+Shortcut heart) and the site's own push route when `type` is `heart` and the verified
+caller is Riti (the heart button in the app). That last one was missing until
+2026-12-31, so an in-app heart never showed in the car.
+
 The bot sits AFTER every mute rule, so `muteAll`, `n_home_parv`, the apart/evening
 rules and one-per-day all still win: a muted arrival is muted everywhere.
 

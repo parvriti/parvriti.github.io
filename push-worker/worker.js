@@ -133,9 +133,16 @@ async function handlePush(request, env) {
   if (gate.muteAll) { console.log('push: muted-all'); return json({ ok: true, muted: 'all' }); }
   if (type && gate.n['n_' + type + '_' + to] === false) { console.log('push: ' + type + '->' + to + ' opted out'); return json({ ok: true, muted: type }); }
 
-  // 3) recipient device tokens
+  // 2c) the in-app heart button lands HERE, not on /automation/heartbeat, so the car copy
+  // has to start here too. Only a heart, and only from Riti's verified account: the bot is
+  // named "Riti is thinking of you", so nobody else may trigger it. tgRelay itself checks
+  // the recipient, the Settings switch and the car. It runs beside the push rather than
+  // before it, so a slow Telegram cannot hold the push back, and it never rejects.
+  const relay = (type === 'heart' && personFromEmail(v.email.toLowerCase()) === 'riti')
+    ? tgRelay('heart', to, env, accessToken, gate) : false;
+
+  // 3) recipient device tokens (none is fine: the car copy may still be on its way)
   const devices = await getTokens(to, accessToken);
-  if (!devices.length) return json({ ok: true, sent: 0 });
 
   // 4) send; prune ONLY tokens FCM says are dead (never on a transient error)
   let sent = 0;
@@ -144,7 +151,8 @@ async function handlePush(request, env) {
     if (res.ok) sent++;
     else if (res.dead) await deleteDoc(d.name, accessToken);
   }
-  return json({ ok: true, sent });
+  const car = await relay;
+  return json({ ok: true, sent, car });
 }
 
 /* ══════════════ "thinking of you" heartbeat (POST /automation/heartbeat) ══════════════

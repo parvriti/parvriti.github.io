@@ -317,6 +317,73 @@ console.log('\n8. the car relay: the bot rides ALONGSIDE the push, and only in t
   check("the recipient's own opt-out still silences the bot too", tg.length === 0 && pushes.length === 0);
 }
 
+console.log('\n8b. the IN-APP heart button reaches the car too, not just the Shortcut');
+{
+  /* The gap this section exists for: on 2026-12-31 Riti tapped the heart in the app while
+     Parv was driving. That goes through the site's own push route, which had no relay, so
+     the car showed nothing. Section 8 only ever exercised the Shortcut route. */
+  const T = Date.UTC(2026, 8, 28, 6, 0);
+  const CAR = (extra) => Object.assign({ n_car_parv: B(true), tgDriving: B(true), tgDrivingAt: I(T - 15 * MIN) }, extra || {});
+  // the exact body common.js sends from parvritiSendLove
+  const inApp = (token, over, e) => {
+    const me = token === 'TOKEN_RITI' ? 'riti' : 'parv', to = me === 'riti' ? 'parv' : 'riti';
+    const body = Object.assign({ to, title: (me === 'riti' ? 'Riti' : 'Parv') + ' is thinking of you \u{1F497}', body: '',
+      url: 'https://parvriti.github.io/index.html?moment=heart&who=' + me, type: 'heart' }, over || {});
+    return worker.fetch(new Request('https://w/', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), e || env).then(async r => ({ code: r.status, body: await r.json() }));
+  };
+  const setup = (settings) => { reset(); NOW = T; store['settings/app'] = settings; };
+
+  setup(CAR()); const a = await inApp('TOKEN_RITI');
+  check('in the car: the in-app heart fires the bot', tg.length === 1, 'tg=' + tg.length);
+  check('...exactly once, on the HEART bot, to the configured chat', tg.length === 1 && tg[0].token === 'TG-HEART' && tg[0].body.chat_id === '974797101');
+  check('...and the push still goes out, unchanged', pushes.length === 1 && pushes[0].webpush.notification.title === BOT_HEART && pushes[0].token === 'tok-parv');
+  check('...and the reply and the panel stamp both say so', a.code === 200 && a.body.sent === 1 && a.body.car === true && val('workerHealth/telegram', 'note') === 'heart: sent', JSON.stringify(a));
+
+  setup(CAR({ tgDriving: B(false) })); await inApp('TOKEN_RITI');
+  check('out of the car: push only', tg.length === 0 && pushes.length === 1);
+  setup(CAR({ tgDrivingAt: I(T - 7 * H) })); await inApp('TOKEN_RITI');
+  check('a stale car signal: push only', tg.length === 0 && pushes.length === 1);
+  setup(CAR({ n_car_parv: B(false), tgEnabled: B(true) })); await inApp('TOKEN_RITI');
+  check('the Settings switch off: push only', tg.length === 0 && pushes.length === 1);
+
+  setup(CAR({ muteAll: B(true) })); await inApp('TOKEN_RITI');
+  check('muteAll silences both', tg.length === 0 && pushes.length === 0);
+  setup(CAR({ n_heart_parv: B(false) })); await inApp('TOKEN_RITI');
+  check("Parv's own heart opt-out silences both", tg.length === 0 && pushes.length === 0);
+
+  setup(CAR()); await inApp('TOKEN_PARV');
+  check("Parv's heart to Riti never touches the bot", tg.length === 0 && pushes.length === 1);
+  setup(CAR()); await inApp('TOKEN_PARV', { to: 'parv' });
+  check('a heart Parv sends to himself is not announced as Riti', tg.length === 0 && pushes.length === 1);
+  for (const type of ['openwhen', 'doodle', 'board', 'read', '', undefined]) {
+    setup(CAR()); await inApp('TOKEN_RITI', { type, title: 'something else' });
+    check('type ' + JSON.stringify(type) + ' is not a heart: push only', tg.length === 0 && pushes.length === 1);
+  }
+  setup(CAR()); const bad = await inApp('NOT_A_TOKEN');
+  check('an unverified caller reaches neither', bad.code === 403 && tg.length === 0 && pushes.length === 0);
+
+  setup(CAR()); tgFail = 502; const f = await inApp('TOKEN_RITI');
+  check('Telegram down: the push still lands and the reply is honest', pushes.length === 1 && f.body.ok === true && f.body.car === false);
+  check('...and the failure is recorded', String(val('workerHealth/telegram', 'note')).indexOf('heart: FAILED') === 0);
+  setup(CAR()); const nt = await inApp('TOKEN_RITI', null, Object.assign({}, env, { TELEGRAM_BOT_HEART: '' }));
+  check('a missing bot token costs the car copy, not the push', nt.body.car === false && tg.length === 0 && pushes.length === 1);
+
+  // a phone with no live push token is exactly when the bot matters most
+  setup(CAR()); const realFetch = globalThis.fetch;
+  globalThis.fetch = (u, o) => String(u) === DOCS + ':runQuery' ? Promise.resolve(resp(200, [{}])) : realFetch(u, o);
+  const nd = await inApp('TOKEN_RITI'); globalThis.fetch = realFetch;
+  check('no push devices: the car still gets it', nd.body.sent === 0 && nd.body.car === true && tg.length === 1 && pushes.length === 0, JSON.stringify(nd));
+
+  // a hung Telegram must not hold the push back
+  setup(CAR()); let release; const gateP = new Promise(r => { release = r; });
+  globalThis.fetch = (u, o) => String(u).startsWith('https://api.telegram.org/') ? gateP.then(() => realFetch(u, o)) : realFetch(u, o);
+  const slow = inApp('TOKEN_RITI');
+  for (let i = 0; i < 50 && !pushes.length; i++) await new Promise(r => setTimeout(r, 10));
+  check('a slow Telegram does not delay the push', pushes.length === 1 && tg.length === 0);
+  release(); const sl = await slow; globalThis.fetch = realFetch;
+  check('...and the bot still lands once Telegram answers', sl.body.car === true && tg.length === 1);
+}
+
 console.log('\n9. /widget/status: one read-only line for a Home Screen widget, and it can never send');
 {
   const HS = (atHome) => ({ atHome: B(atHome), since: I(Date.UTC(2026, 8, 20, 6, 0)) });
